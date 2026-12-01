@@ -23,6 +23,7 @@ drop policy if exists audit_logs_staff_insert on public.audit_logs;
 drop policy if exists ticket_attachments_storage_staff_select on storage.objects;
 
 drop trigger if exists profiles_protect_self_trg on public.profiles;
+drop trigger if exists tickets_before_update_trg on public.tickets;
 drop function if exists public.profiles_protect_self();
 drop function if exists public.dashboard_stats();
 drop function if exists public.is_staff();
@@ -834,6 +835,11 @@ begin
 	return new;
 end;
 $$;
+
+drop trigger if exists tickets_before_update_trg on public.tickets;
+create trigger tickets_before_update_trg
+	before update on public.tickets
+	for each row execute function public.tickets_before_update();
 
 -- Prevent users from modifying anything other than is_read on their notifications
 create or replace function public.notifications_before_update()
