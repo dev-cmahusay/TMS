@@ -3,6 +3,7 @@ import {
 	buildAssignmentAudit,
 	buildPriorityAuditSummary,
 	buildStatusAuditSummary,
+	buildTransferAuditSummary,
 	getAuditActionMeta
 } from '../../src/lib/audit/format';
 
@@ -83,5 +84,14 @@ describe('audit log formatting', () => {
 			label: 'Reassigned',
 			variant: 'info'
 		});
+
+		expect(
+			buildTransferAuditSummary({
+				actorName: 'Ana Reyes',
+				ticketRef: 'TK-000012',
+				fromDepartment: 'IT Support',
+				toDepartment: 'Facilities'
+			})
+		).toBe('Ana Reyes transferred TK-000012 from IT Support to Facilities');
 	});
 });

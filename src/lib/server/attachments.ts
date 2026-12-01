@@ -106,7 +106,8 @@ export async function createSignedUploadSlots(
 
 export async function verifyAndRecordAttachments(
 	ticketId: string,
-	paths: string[]
+	paths: string[],
+	uploadedBy?: string | null
 ): Promise<{ recorded: number; failed: number }> {
 	const admin = getSupabaseAdmin();
 
@@ -168,7 +169,8 @@ export async function verifyAndRecordAttachments(
 			ticket_id: ticketId,
 			storage_path: path,
 			mime_type: detectedMime,
-			size_bytes: sizeBytes
+			size_bytes: sizeBytes,
+			uploaded_by: uploadedBy ?? null
 		});
 
 		if (insertErr) {

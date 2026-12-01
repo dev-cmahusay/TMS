@@ -34,3 +34,6 @@ export function formatRelativeTime(iso: string, now: Date = new Date()): string 
 
 	return formatManilaDateTime(iso);
 }
+
+export const formatAbsoluteManila = formatManilaDateTime;
+export const formatRelativeManila = formatRelativeTime;

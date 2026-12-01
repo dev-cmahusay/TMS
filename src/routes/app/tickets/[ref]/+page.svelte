@@ -1,13 +1,11 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
-	import { invalidateAll } from '$app/navigation';
 	import { getAuditActionMeta } from '$lib/audit/format';
 	import Alert from '$lib/components/ui/Alert.svelte';
 	import Badge from '$lib/components/ui/Badge.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 	import Card from '$lib/components/ui/Card.svelte';
 	import Field from '$lib/components/ui/Field.svelte';
-	import Icon from '$lib/components/ui/Icon.svelte';
 	import PageHeader from '$lib/components/ui/PageHeader.svelte';
 	import Select from '$lib/components/ui/Select.svelte';
 	import Textarea from '$lib/components/ui/Textarea.svelte';
@@ -19,211 +17,122 @@
 		type TicketPriority,
 		type TicketStatus
 	} from '$lib/ui/status';
-	import { formatManilaDateTime } from '$lib/utils/format-date';
+	import { formatAbsoluteManila, formatRelativeManila } from '$lib/utils/format-date';
 	import type { ActionData, PageData } from './$types';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 
-	let editingDetails = $state(false);
 	let selectedStatus = $state<TicketStatus>('new');
 	let selectedPriority = $state<TicketPriority>('normal');
 	let selectedAssignee = $state('');
-	let waitingReply = $state('');
+	let replyForWaiting = $state('');
 	let resolutionNote = $state('');
-	let savingMeta = $state(false);
-	let reopening = $state(false);
+	let saving = $state(false);
 
-	// Composer always defaults to internal note on page load (UC-08 AC-08.3)
+	// Transfer state
+	let showTransfer = $state(false);
+	let transferDeptId = $state('');
+	let transferCategoryId = $state('');
+	let transferReason = $state('');
+	let transferring = $state(false);
+
+	// Thread composer state (handlers default to internal note; requesters only post public replies)
 	let composerMode = $state<'note' | 'reply'>('note');
 	let composerBody = $state('');
-	let submittingComposer = $state(false);
+	let posting = $state(false);
 
-	function startEditDetails() {
+	$effect(() => {
 		selectedStatus = data.ticket.status;
 		selectedPriority = data.ticket.priority;
 		selectedAssignee = data.ticket.assignee_id ?? '';
-		waitingReply = '';
-		resolutionNote = '';
-		editingDetails = true;
-	}
-
-	function cancelEditDetails() {
-		editingDetails = false;
-		waitingReply = '';
-		resolutionNote = '';
-	}
-
-	$effect(() => {
-		if (!editingDetails) {
-			selectedStatus = data.ticket.status;
-			selectedPriority = data.ticket.priority;
-			selectedAssignee = data.ticket.assignee_id ?? '';
-		}
+		composerMode = data.permissions.isHandler ? 'note' : 'reply';
 	});
 
-	$effect(() => {
-		if (form && 'composerMode' in form && (form.composerMode === 'note' || form.composerMode === 'reply')) {
-			composerMode = form.composerMode;
-		}
-		if (form && (('noteAdded' in form && form.noteAdded) || ('replySent' in form && form.replySent))) {
-			composerBody = '';
-			composerMode = 'note';
-		}
-		if (form && 'updated' in form && form.updated) {
-			waitingReply = '';
-			resolutionNote = '';
-			editingDetails = false;
-		}
-	});
-
-	const isAdmin = $derived(data.viewerRole === 'admin');
-	const statusOptions = $derived(
+	const statusChoices = $derived(
 		allowedStatusOptions(data.ticket.status).filter(
-			(s) => isAdmin || data.ticket.assignee_id === null || s !== 'new'
+			(s) => data.permissions.canAssign || data.ticket.assignee_id === null || s !== 'new'
 		)
 	);
-	const needsWaitingReply = $derived(
-		selectedStatus === 'waiting_on_customer' && data.ticket.status !== 'waiting_on_customer'
-	);
-	const enteringResolved = $derived(
-		selectedStatus === 'resolved' && data.ticket.status !== 'resolved'
-	);
-	const isResolved = $derived(data.ticket.status === 'resolved');
-
 	const currentAssigneeMissingFromList = $derived(
 		Boolean(
 			data.ticket.assignee_id &&
 				data.ticket.assignee_name &&
-				!data.activeStaff.some((s) => s.id === data.ticket.assignee_id)
+				!data.assignableStaff.some((s) => s.id === data.ticket.assignee_id)
 		)
 	);
-
-	type TimelineItem =
-		| { kind: 'message'; created_at: string; msg: PageData['messages'][number] }
-		| { kind: 'audit'; created_at: string; event: PageData['auditEvents'][number] };
-
-	const timeline = $derived<TimelineItem[]>(
-		[
-			...data.messages.map((msg) => ({
-				kind: 'message' as const,
-				created_at: msg.created_at,
-				msg
-			})),
-			...data.auditEvents.map((event) => ({
-				kind: 'audit' as const,
-				created_at: event.created_at,
-				event
-			}))
-		].sort((a, b) => a.created_at.localeCompare(b.created_at))
+	const enteringWaiting = $derived(
+		selectedStatus === 'waiting_on_requester' && data.ticket.status !== 'waiting_on_requester'
 	);
+	const enteringResolved = $derived(
+		selectedStatus === 'resolved' && data.ticket.status !== 'resolved'
+	);
+
+	const selectedTransferDept = $derived(
+		data.transferDepartments.find((d) => d.id === transferDeptId) ?? null
+	);
+
+	const backHref = $derived(data.permissions.isDeptStaff ? '/app/tickets' : '/app/my-tickets');
+	const backLabel = $derived(data.permissions.isDeptStaff ? 'Back to queue' : 'Back to my tickets');
 </script>
 
 <svelte:head>
-	<title>{data.ticket.ref} — IT Help Desk</title>
+	<title>{data.ticket.ref} — {data.ticket.subject} — TMS Portal</title>
 </svelte:head>
 
 <PageHeader
-	title={data.ticket.ref}
-	monoTitle
-	subtitle="{data.ticket.category_name} · Submitted {formatManilaDateTime(data.ticket.created_at)}"
-	backHref="/app/tickets"
-	backLabel="Back to tickets"
+	title={data.ticket.subject}
+	subtitle="{data.ticket.category_name} · Submitted by {data.ticket.requester_name} · {formatAbsoluteManila(data.ticket.created_at)}"
+	{backHref}
+	{backLabel}
 >
 	{#snippet meta()}
+		<span class="font-mono text-sm font-bold text-primary">{data.ticket.ref}</span>
+		<Badge variant="neutral">{data.ticket.department_name}</Badge>
 		<Badge status={data.ticket.status} />
-		<Badge priority={data.ticket.priority} />
+		{#if data.permissions.isDeptStaff}
+			<Badge priority={data.ticket.priority} />
+		{/if}
+	{/snippet}
+	{#snippet actions()}
+		{#if data.ticket.status === 'resolved' && (data.permissions.isHandler || data.permissions.isRequester)}
+			<form method="POST" action="?/reopen" use:enhance>
+				<input type="hidden" name="expected_updated_at" value={data.ticket.updated_at} />
+				<Button type="submit" variant="secondary">Reopen ticket</Button>
+			</form>
+		{/if}
 	{/snippet}
 </PageHeader>
 
-{#if form && 'conflict' in form && form.conflict}
-	<Alert variant="warning" class="mb-4">
-		<div class="flex flex-wrap items-center justify-between gap-2">
-			<span>{form.updateError}</span>
-			<Button size="sm" variant="secondary" onclick={() => invalidateAll()}>Reload ticket</Button>
-		</div>
-	</Alert>
-{:else if form && 'updateError' in form && form.updateError}
-	<Alert variant="danger" class="mb-4">{form.updateError}</Alert>
-{/if}
-
-{#if isResolved}
-	<Alert variant="success" class="mb-4">
-		<div class="flex flex-wrap items-center justify-between gap-3">
-			<span>
-				Resolved{data.ticket.resolved_at ? ` on ${formatManilaDateTime(data.ticket.resolved_at)}` : ''}.
-			</span>
-			<form
-				method="POST"
-				action="?/reopen"
-				use:enhance={() => {
-					reopening = true;
-					return async ({ update }) => {
-						await update();
-						reopening = false;
-					};
-				}}
-			>
-				<input type="hidden" name="expected_updated_at" value={data.ticket.updated_at} />
-				<Button type="submit" size="sm" variant="secondary" loading={reopening}>
-					Reopen ticket
-				</Button>
-			</form>
-		</div>
-	</Alert>
-{/if}
-
-<div class="flex flex-col gap-6 lg:flex-row lg:items-start">
-	<!-- Main left column -->
-	<div class="min-w-0 flex-1 space-y-6">
-		<!-- Original request -->
-		<Card as="section">
-			<div class="flex flex-wrap items-baseline justify-between gap-2 border-b border-border pb-3">
-				<div>
-					<h2 class="text-base font-semibold text-text">{data.ticket.customer_name}</h2>
-					<div class="mt-0.5 flex flex-wrap items-center gap-3 text-xs text-muted">
-						<a href="mailto:{data.ticket.customer_email}" class="text-primary hover:underline">
-							{data.ticket.customer_email}
-						</a>
-						{#if data.ticket.customer_phone}
-							<span class="font-mono tabular-nums">{data.ticket.customer_phone}</span>
-						{/if}
-					</div>
-				</div>
-			</div>
-
-			<p class="mt-4 whitespace-pre-wrap break-words text-base leading-relaxed text-text">
-				{data.ticket.description}
-			</p>
+<div class="grid gap-6 lg:grid-cols-12">
+	<!-- Main column: Description, Attachments, Conversation Thread -->
+	<div class="space-y-6 lg:col-span-8">
+		<Card>
+			<h2 class="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Description</h2>
+			<p class="whitespace-pre-wrap text-sm leading-relaxed text-text">{data.ticket.description}</p>
 
 			{#if data.attachments.length > 0}
 				<div class="mt-5 border-t border-border pt-4">
-					<p class="mb-2 text-xs font-medium uppercase tracking-wide text-muted">
+					<h3 class="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">
 						Attachments ({data.attachments.length})
-					</p>
-					<div class="grid grid-cols-2 gap-3 sm:grid-cols-3">
-						{#each data.attachments as att, index}
+					</h3>
+					<div class="flex flex-wrap gap-3">
+						{#each data.attachments as att (att.id)}
 							{#if att.url}
 								<a
 									href={att.url}
 									target="_blank"
 									rel="noopener noreferrer"
-									class="group overflow-hidden rounded-md border border-border bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+									class="block overflow-hidden rounded-md border border-border bg-surface-subtle hover:border-primary"
 								>
 									<img
 										src={att.url}
-										alt="Ticket attachment {index + 1}"
-										class="aspect-video w-full object-cover transition-opacity duration-150 group-hover:opacity-90"
+										alt="Ticket attachment"
+										class="h-24 w-24 object-cover"
 									/>
-									<span class="flex items-center justify-between px-2 py-1.5 text-xs text-muted">
-										<span>Photo {index + 1}</span>
-										<Icon name="external-link" size="xs" />
-									</span>
 								</a>
 							{:else}
-								<div
-									class="flex aspect-video items-center justify-center rounded-md border border-border bg-surface-subtle p-3 text-center text-xs text-muted"
-								>
-									Image unavailable. Reload the page.
+								<div class="flex h-24 w-24 items-center justify-center rounded-md border border-border bg-surface-subtle p-2 text-center text-xs text-muted">
+									Image unavailable
 								</div>
 							{/if}
 						{/each}
@@ -232,320 +141,292 @@
 			{/if}
 		</Card>
 
-		<!-- Thread -->
-		<section aria-label="Ticket activity" class="space-y-3">
-			<h2 class="text-sm font-semibold uppercase tracking-wide text-muted">Activity</h2>
+		<!-- Conversation thread -->
+		<Card>
+			<h2 class="mb-4 text-base font-semibold text-text">Conversation</h2>
 
-			{#each timeline as item}
-				{#if item.kind === 'audit'}
-					{@const auditMeta = getAuditActionMeta(item.event.action)}
-					<div
-						class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-subtle px-4 py-2.5 text-xs text-muted"
-					>
-						<div class="flex flex-wrap items-center gap-2">
-							<Badge variant={auditMeta.variant}>{auditMeta.label}</Badge>
-							<span class="text-text">{item.event.summary}</span>
-						</div>
-						<time datetime={item.event.created_at} class="font-mono tabular-nums">
-							{formatManilaDateTime(item.event.created_at)}
-						</time>
-					</div>
-				{:else if item.msg.author_id === null}
-					{@const msg = item.msg}
-					<div
-						class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-subtle px-4 py-2.5 text-xs text-muted"
-					>
-						<span>{msg.body}</span>
-						<div class="flex items-center gap-2">
-							{#if msg.email_status === 'sent'}
-								<Badge variant="success">Email sent</Badge>
-							{:else if msg.email_status === 'failed'}
-								<Badge variant="danger">Email not sent</Badge>
-							{/if}
-							<time datetime={msg.created_at} class="font-mono tabular-nums">
-								{formatManilaDateTime(msg.created_at)}
-							</time>
-						</div>
-					</div>
-				{:else if item.msg.is_internal}
-					{@const msg = item.msg}
-					<article class="rounded-lg border border-dashed border-border-strong bg-note-bg p-4">
-						<div class="flex flex-wrap items-center justify-between gap-2">
-							<div class="flex flex-wrap items-center gap-2">
-								<Badge variant="neutral">
-									<Icon name="lock" size="xs" />
-									Internal note — not sent to customer
-								</Badge>
-								<span class="text-xs font-medium text-text">{msg.author_name ?? 'Staff'}</span>
+			{#if data.messages.length === 0}
+				<p class="py-4 text-sm text-muted">No messages yet.</p>
+			{:else}
+				<div class="space-y-3">
+					{#each data.messages as msg (msg.id)}
+						<div
+							class="rounded-md border p-3.5 text-sm {msg.is_internal
+								? 'border-warning/40 bg-note-bg'
+								: msg.author_id === null
+									? 'border-border bg-surface-subtle'
+									: 'border-border bg-surface'}"
+						>
+							<div class="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+								<div class="flex flex-wrap items-center gap-2">
+									<span class="font-semibold text-text">
+										{msg.author_name ?? 'System'}
+									</span>
+									{#if msg.is_internal}
+										<Badge variant="warning">Internal note — hidden from requester</Badge>
+									{:else if msg.author_id === null}
+										<Badge variant="neutral">System</Badge>
+									{:else if msg.is_from_requester}
+										<Badge variant="neutral">Requester</Badge>
+									{:else}
+										<Badge variant="info">{data.ticket.department_name}</Badge>
+									{/if}
+								</div>
+								<span class="text-muted" title={formatAbsoluteManila(msg.created_at)}>
+									{formatRelativeManila(msg.created_at)}
+								</span>
 							</div>
-							<time datetime={msg.created_at} class="font-mono text-xs text-muted tabular-nums">
-								{formatManilaDateTime(msg.created_at)}
-							</time>
+							<p class="whitespace-pre-wrap text-text">{msg.body}</p>
 						</div>
-						<p class="mt-3 whitespace-pre-wrap break-words text-sm text-text">{msg.body}</p>
-					</article>
-				{:else}
-					{@const msg = item.msg}
-					<article class="rounded-lg border border-border bg-surface p-4 shadow-sm">
-						<div class="flex flex-wrap items-center justify-between gap-2">
-							<div class="flex flex-wrap items-center gap-2">
-								<Badge variant="info">
-									<Icon name="mail" size="xs" />
-									Sent to customer
-								</Badge>
-								<span class="text-xs font-medium text-text">{msg.author_name ?? 'Staff'}</span>
-								{#if msg.email_status === 'sent'}
-									<span class="text-xs text-muted">Email sent</span>
-								{:else if msg.email_status === 'failed'}
-									<Badge variant="danger">Email not sent</Badge>
-								{/if}
-							</div>
-							<time datetime={msg.created_at} class="font-mono text-xs text-muted tabular-nums">
-								{formatManilaDateTime(msg.created_at)}
-							</time>
-						</div>
-						<p class="mt-3 whitespace-pre-wrap break-words text-sm text-text">{msg.body}</p>
-						{#if msg.email_status === 'failed'}
-							<p class="mt-2 text-xs text-danger">
-								Copy the reply and email the customer directly.
-							</p>
-						{/if}
-					</article>
-				{/if}
-			{/each}
-		</section>
-
-		<!-- Composer (defaults to Internal note) -->
-		<section
-			aria-label="Add note or reply"
-			class="rounded-lg border p-4 shadow-sm lg:p-5 {composerMode === 'note'
-				? 'border-dashed border-border-strong bg-note-bg'
-				: 'border-primary bg-surface'}"
-		>
-			<div class="mb-3 flex flex-wrap gap-2" role="radiogroup" aria-label="Message type">
-				<button
-					type="button"
-					role="radio"
-					aria-checked={composerMode === 'note'}
-					onclick={() => (composerMode = 'note')}
-					class="inline-flex min-h-11 items-center gap-1.5 rounded-md border px-3 text-sm font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring {composerMode ===
-					'note'
-						? 'border-border-strong bg-surface text-text shadow-sm'
-						: 'border-transparent text-muted hover:text-text'}"
-				>
-					<Icon name="lock" size="xs" />
-					Internal note
-				</button>
-				<button
-					type="button"
-					role="radio"
-					aria-checked={composerMode === 'reply'}
-					onclick={() => (composerMode = 'reply')}
-					class="inline-flex min-h-11 items-center gap-1.5 rounded-md border px-3 text-sm font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring {composerMode ===
-					'reply'
-						? 'border-primary bg-primary text-primary-fg shadow-sm'
-						: 'border-transparent text-muted hover:text-text'}"
-				>
-					<Icon name="mail" size="xs" />
-					Reply to customer
-				</button>
-			</div>
-
-			<p class="mb-3 text-xs text-muted">
-				{#if composerMode === 'note'}
-					Visible to staff only. No email is sent.
-				{:else}
-					Sends an email to {data.ticket.customer_email}.
-				{/if}
-			</p>
-
-			{#if form && 'composerError' in form && form.composerError}
-				<Alert variant="danger" class="mb-3">{form.composerError}</Alert>
+					{/each}
+				</div>
 			{/if}
 
-			<form
-				method="POST"
-				action={composerMode === 'note' ? '?/note' : '?/reply'}
-				class="space-y-3"
-				use:enhance={() => {
-					submittingComposer = true;
-					return async ({ update }) => {
-						await update();
-						submittingComposer = false;
-					};
-				}}
-			>
-				<Field
-					id="composer-body"
-					label={composerMode === 'note' ? 'Internal note' : 'Reply to customer'}
-					required
-				>
-					{#snippet children(describedBy)}
-						<Textarea
-							id="composer-body"
-							name="body"
-							rows={4}
-							maxlength={5000}
-							showCount
-							required
-							bind:value={composerBody}
-							aria-describedby={describedBy}
-							placeholder={composerMode === 'note'
-								? 'Add troubleshooting details or handover notes for staff…'
-								: 'Write an update to email to the customer…'}
-						/>
-					{/snippet}
-				</Field>
+			<!-- In-app message composer -->
+			{#if data.permissions.isHandler || data.permissions.isRequester}
+				<div class="mt-6 border-t border-border pt-5">
+					{#if form?.composerError}
+						<Alert variant="danger" class="mb-3">{form.composerError}</Alert>
+					{:else if form?.noteAdded}
+						<Alert variant="success" class="mb-3">Internal note added.</Alert>
+					{:else if form?.replySent}
+						<Alert variant="success" class="mb-3">Reply posted in the ticket thread.</Alert>
+					{/if}
 
-				<div class="flex justify-end">
-					<Button
-						type="submit"
-						variant={composerMode === 'note' ? 'secondary' : 'primary'}
-						loading={submittingComposer}
+					{#if data.permissions.isHandler}
+						<div class="mb-3 flex gap-2">
+							<Button
+								type="button"
+								size="sm"
+								variant={composerMode === 'note' ? 'primary' : 'secondary'}
+								onclick={() => (composerMode = 'note')}
+							>
+								Internal note
+							</Button>
+							<Button
+								type="button"
+								size="sm"
+								variant={composerMode === 'reply' ? 'primary' : 'secondary'}
+								onclick={() => (composerMode = 'reply')}
+							>
+								Reply to requester
+							</Button>
+						</div>
+					{/if}
+
+					<form
+						method="POST"
+						action={composerMode === 'note' ? '?/note' : '?/reply'}
+						class="space-y-3"
+						use:enhance={() => {
+							posting = true;
+							return async ({ update, result }) => {
+								await update();
+								if (result.type === 'success') {
+									composerBody = '';
+								}
+								posting = false;
+							};
+						}}
 					>
-						{composerMode === 'note' ? 'Add note' : 'Send reply'}
-					</Button>
+						<Field
+							id="composer-body"
+							label={composerMode === 'note'
+								? 'Internal note (visible only to department staff)'
+								: data.permissions.isHandler
+									? 'Reply to requester (visible in-app)'
+									: 'Add a reply'}
+							required
+						>
+							{#snippet children(describedBy)}
+								<Textarea
+									id="composer-body"
+									name="body"
+									rows={4}
+									maxlength={5000}
+									required
+									placeholder={composerMode === 'note'
+										? 'Write an internal note for your department…'
+										: 'Write your message here…'}
+									bind:value={composerBody}
+									aria-describedby={describedBy}
+								/>
+							{/snippet}
+						</Field>
+
+						<Button
+							type="submit"
+							variant={composerMode === 'note' ? 'secondary' : 'primary'}
+							loading={posting}
+						>
+							{composerMode === 'note' ? 'Add internal note' : 'Post reply'}
+						</Button>
+					</form>
 				</div>
-			</form>
-		</section>
+			{/if}
+		</Card>
 	</div>
 
-	<!-- Right metadata sidebar -->
-	<aside class="w-full lg:w-80 lg:shrink-0">
+	<!-- Right sidebar: Details, Handler Controls, Transfer, Audit -->
+	<div class="space-y-6 lg:col-span-4">
 		<Card>
-			<div class="mb-4 flex items-center justify-between gap-2">
-				<h2 class="text-base font-semibold text-text">Ticket details</h2>
-				{#if !editingDetails}
-					<Button type="button" size="sm" variant="secondary" onclick={startEditDetails}>
-						Edit
-					</Button>
+			<h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">Ticket Info</h2>
+			<dl class="space-y-2.5 text-sm">
+				<div class="flex justify-between gap-2">
+					<dt class="text-muted">Department</dt>
+					<dd class="font-medium text-text">{data.ticket.department_name}</dd>
+				</div>
+				<div class="flex justify-between gap-2">
+					<dt class="text-muted">Category</dt>
+					<dd class="text-text">{data.ticket.category_name}</dd>
+				</div>
+				<div class="flex justify-between gap-2">
+					<dt class="text-muted">Requester</dt>
+					<dd class="text-right text-text">
+						<div>{data.ticket.requester_name}</div>
+						{#if data.ticket.requester_external_id}
+							<div class="font-mono text-xs text-muted">{data.ticket.requester_external_id}</div>
+						{/if}
+						{#if data.permissions.isDeptStaff && data.ticket.requester_contact}
+							<div class="text-xs text-muted">{data.ticket.requester_contact}</div>
+						{/if}
+					</dd>
+				</div>
+				<div class="flex justify-between gap-2">
+					<dt class="text-muted">Assignee</dt>
+					<dd class="text-text">
+						{data.ticket.assignee_name ?? 'Unassigned'}
+						{#if data.ticket.assignee_inactive}
+							<Badge variant="danger" class="ml-1">Inactive</Badge>
+						{/if}
+					</dd>
+				</div>
+				<div class="flex justify-between gap-2">
+					<dt class="text-muted">Updated</dt>
+					<dd class="text-xs text-muted" title={formatAbsoluteManila(data.ticket.updated_at)}>
+						{formatRelativeManila(data.ticket.updated_at)}
+					</dd>
+				</div>
+				{#if data.ticket.resolved_at}
+					<div class="flex justify-between gap-2">
+						<dt class="text-muted">Resolved</dt>
+						<dd class="text-xs text-muted">{formatAbsoluteManila(data.ticket.resolved_at)}</dd>
+					</div>
 				{/if}
-			</div>
+			</dl>
+		</Card>
 
-			{#if !editingDetails}
-				<dl class="space-y-3 text-sm">
-					<div class="flex items-center justify-between gap-3">
-						<dt class="text-muted">Assignee</dt>
-						<dd class="text-right font-medium text-text">
-							{#if data.ticket.assignee_name}
-								{data.ticket.assignee_name}{#if data.ticket.assignee_inactive}
-									<span class="text-xs font-normal text-muted"> (inactive)</span>
-								{/if}
-							{:else}
-								<span class="text-muted">Unassigned</span>
-							{/if}
-						</dd>
-					</div>
+		{#if data.permissions.isHandler}
+			<Card>
+				<h2 class="mb-3 text-base font-semibold text-text">Manage ticket</h2>
 
-					<div class="flex items-center justify-between gap-3">
-						<dt class="text-muted">Status</dt>
-						<dd>
-							<Badge status={data.ticket.status} />
-						</dd>
-					</div>
+				{#if form?.updateError}
+					<Alert variant="danger" class="mb-3">{form.updateError}</Alert>
+				{:else if form?.updated}
+					<Alert variant="success" class="mb-3">Ticket updated.</Alert>
+				{:else if form?.reopened}
+					<Alert variant="success" class="mb-3">Ticket reopened.</Alert>
+				{/if}
 
-					<div class="flex items-center justify-between gap-3">
-						<dt class="text-muted">Priority</dt>
-						<dd>
-							<Badge priority={data.ticket.priority} />
-						</dd>
-					</div>
-				</dl>
-			{:else}
 				<form
 					method="POST"
 					action="?/update"
 					class="space-y-4"
 					use:enhance={() => {
-						savingMeta = true;
-						return async ({ update }) => {
+						saving = true;
+						return async ({ update, result }) => {
 							await update();
-							savingMeta = false;
+							if (result.type === 'success') {
+								replyForWaiting = '';
+								resolutionNote = '';
+							}
+							saving = false;
 						};
 					}}
 				>
 					<input type="hidden" name="expected_updated_at" value={data.ticket.updated_at} />
 
-					{#if isAdmin}
-						<Field
-							id="ticket-assignee"
-							label="Assignee"
-							hint={isResolved ? 'Reopen the ticket to change the assignee.' : undefined}
-						>
-							{#snippet children(describedBy)}
+					<Field id="t-status" label="Status">
+						{#snippet children(describedBy)}
+							<Select
+								id="t-status"
+								name="status"
+								bind:value={selectedStatus}
+								aria-describedby={describedBy}
+							>
+								{#each statusChoices as st}
+									<option value={st}>{getStatusLabel(st)}</option>
+								{/each}
+							</Select>
+						{/snippet}
+					</Field>
+
+					<Field id="t-priority" label="Priority">
+						{#snippet children(describedBy)}
+							<Select
+								id="t-priority"
+								name="priority"
+								bind:value={selectedPriority}
+								aria-describedby={describedBy}
+							>
+								{#each TICKET_PRIORITIES as pr}
+									<option value={pr}>{getPriorityLabel(pr)}</option>
+								{/each}
+							</Select>
+						{/snippet}
+					</Field>
+
+					<Field
+						id="t-assignee"
+						label="Assignee"
+						hint={data.ticket.status === 'resolved'
+							? 'Reopen the ticket to change the assignee.'
+							: !data.permissions.canAssign && data.ticket.assignee_id
+								? 'Reassignment requires the Assign permission.'
+								: undefined}
+					>
+						{#snippet children(describedBy)}
+							{#if data.permissions.canAssign || data.ticket.assignee_id === null}
 								<Select
-									id="ticket-assignee"
+									id="t-assignee"
 									name="assignee_id"
-									disabled={isResolved}
+									disabled={data.ticket.status === 'resolved'}
 									bind:value={selectedAssignee}
 									aria-describedby={describedBy}
 								>
 									<option value="">Unassigned</option>
 									{#if currentAssigneeMissingFromList && data.ticket.assignee_id && data.ticket.assignee_name}
 										<option value={data.ticket.assignee_id}>
-											{data.ticket.assignee_name}{data.ticket.assignee_inactive
-												? ' (inactive)'
-												: ''}
+											{data.ticket.assignee_name} (current)
 										</option>
 									{/if}
-									{#each data.activeStaff as staff}
+									{#each data.assignableStaff as staff}
 										<option value={staff.id}>{staff.full_name}</option>
 									{/each}
 								</Select>
-							{/snippet}
-						</Field>
-						{#if isResolved && data.ticket.assignee_id}
-							<input type="hidden" name="assignee_id" value={data.ticket.assignee_id} />
-						{/if}
-					{:else}
-						<div>
-							<p class="mb-1 text-sm font-medium text-text">Assignee</p>
-							<div
-								class="flex min-h-11 items-center rounded-md border border-border bg-surface-subtle px-3 text-sm text-text"
-							>
-								{#if data.ticket.assignee_name}
-									{data.ticket.assignee_name}{#if data.ticket.assignee_inactive}
-										<span class="ml-1 text-xs text-muted">(inactive)</span>
-									{/if}
-								{:else}
-									<span class="text-muted">Unassigned</span>
-								{/if}
-							</div>
-							<p class="mt-1 text-xs text-muted">Only an admin can reassign tickets.</p>
-							<input type="hidden" name="assignee_id" value={data.ticket.assignee_id ?? ''} />
-						</div>
-					{/if}
-
-					<Field id="ticket-status" label="Status">
-						{#snippet children(describedBy)}
-							<Select
-								id="ticket-status"
-								name="status"
-								bind:value={selectedStatus}
-								aria-describedby={describedBy}
-							>
-								{#each statusOptions as status}
-									<option value={status}>{getStatusLabel(status)}</option>
-								{/each}
-							</Select>
+							{:else}
+								<input type="hidden" name="assignee_id" value={data.ticket.assignee_id ?? ''} />
+								<p class="rounded-md border border-border bg-surface-subtle px-3 py-2 text-sm text-text">
+									{data.ticket.assignee_name ?? 'Unassigned'}
+								</p>
+							{/if}
 						{/snippet}
 					</Field>
 
-					{#if needsWaitingReply}
+					{#if enteringWaiting}
 						<Field
-							id="waiting-reply"
-							label="Reply to customer"
+							id="t-waiting-reply"
+							label="Message to requester (required)"
+							hint="Tell the requester what information you need."
 							required
-							hint="Tell the customer what you need — this will be emailed."
 						>
 							{#snippet children(describedBy)}
 								<Textarea
-									id="waiting-reply"
+									id="t-waiting-reply"
 									name="reply_body"
 									rows={3}
-									maxlength={5000}
 									required
-									bind:value={waitingReply}
+									bind:value={replyForWaiting}
 									aria-describedby={describedBy}
 								/>
 							{/snippet}
@@ -554,69 +435,154 @@
 
 					{#if enteringResolved}
 						<Field
-							id="resolution-note"
-							label="Resolution note to customer (optional)"
-							hint="Leave blank to send the default resolution email."
+							id="t-resolve-note"
+							label="Resolution note (optional)"
+							hint="Posted in the conversation thread for the requester."
 						>
 							{#snippet children(describedBy)}
 								<Textarea
-									id="resolution-note"
+									id="t-resolve-note"
 									name="resolution_note"
 									rows={3}
-									maxlength={5000}
 									bind:value={resolutionNote}
 									aria-describedby={describedBy}
-									placeholder="Your request has been marked as resolved. If the problem continues, reply to this email."
 								/>
 							{/snippet}
 						</Field>
 					{/if}
 
-					<Field id="ticket-priority" label="Priority">
-						{#snippet children(describedBy)}
-							<Select
-								id="ticket-priority"
-								name="priority"
-								bind:value={selectedPriority}
-								aria-describedby={describedBy}
-							>
-								{#each TICKET_PRIORITIES as p}
-									<option value={p}>{getPriorityLabel(p)}</option>
-								{/each}
-							</Select>
-						{/snippet}
-					</Field>
-
-					<div class="flex gap-2">
-						<Button type="submit" variant="primary" fullWidth loading={savingMeta}>
-							{savingMeta ? 'Saving…' : 'Save'}
-						</Button>
-						<Button
-							type="button"
-							variant="secondary"
-							disabled={savingMeta}
-							onclick={cancelEditDetails}
-						>
-							Cancel
-						</Button>
-					</div>
+					<Button type="submit" variant="primary" fullWidth loading={saving}>
+						{saving ? 'Saving…' : 'Save changes'}
+					</Button>
 				</form>
-			{/if}
+			</Card>
+		{/if}
 
-			<dl class="mt-5 space-y-2 border-t border-border pt-4 text-xs">
-				<div class="flex justify-between gap-2">
-					<dt class="text-muted">Created</dt>
-					<dd class="font-mono text-text tabular-nums">
-						{formatManilaDateTime(data.ticket.created_at)}
-					</dd>
+		{#if data.permissions.canTransfer && data.ticket.status !== 'resolved' && data.transferDepartments.length > 0}
+			<Card>
+				<div class="flex items-center justify-between">
+					<h2 class="text-sm font-semibold text-text">Transfer department</h2>
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						onclick={() => (showTransfer = !showTransfer)}
+					>
+						{showTransfer ? 'Cancel' : 'Transfer'}
+					</Button>
 				</div>
-				<div class="flex justify-between gap-2">
-					<dt class="text-muted">Updated</dt>
-					<dd class="font-mono text-text tabular-nums">
-						{formatManilaDateTime(data.ticket.updated_at)}
-					</dd>
-				</div>
-			</dl>
-		</Card>
-	</aside>
+
+				{#if form?.transferError}
+					<Alert variant="danger" class="mt-3">{form.transferError}</Alert>
+				{:else if form?.transferred}
+					<Alert variant="success" class="mt-3">Ticket transferred.</Alert>
+				{/if}
+
+				{#if showTransfer}
+					<form
+						method="POST"
+						action="?/transfer"
+						class="mt-3 space-y-3"
+						use:enhance={() => {
+							transferring = true;
+							return async ({ update, result }) => {
+								await update();
+								if (result.type === 'success') {
+									showTransfer = false;
+									transferDeptId = '';
+									transferCategoryId = '';
+									transferReason = '';
+								}
+								transferring = false;
+							};
+						}}
+					>
+						<input type="hidden" name="expected_updated_at" value={data.ticket.updated_at} />
+
+						<Field id="tr-dept" label="Target department" required>
+							{#snippet children(describedBy)}
+								<Select
+									id="tr-dept"
+									name="department_id"
+									required
+									value={transferDeptId}
+									onchange={(e) => {
+										transferDeptId = e.currentTarget.value;
+										transferCategoryId = '';
+									}}
+									aria-describedby={describedBy}
+								>
+									<option value="">Choose department…</option>
+									{#each data.transferDepartments as d}
+										<option value={d.id}>{d.name}</option>
+									{/each}
+								</Select>
+							{/snippet}
+						</Field>
+
+						<Field id="tr-cat" label="Category in target department" required>
+							{#snippet children(describedBy)}
+								<Select
+									id="tr-cat"
+									name="category_id"
+									required
+									disabled={!selectedTransferDept}
+									bind:value={transferCategoryId}
+									aria-describedby={describedBy}
+								>
+									<option value="">Choose category…</option>
+									{#each selectedTransferDept?.categories ?? [] as c}
+										<option value={String(c.id)}>{c.name}</option>
+									{/each}
+								</Select>
+							{/snippet}
+						</Field>
+
+						<Field id="tr-reason" label="Reason (optional)">
+							{#snippet children(describedBy)}
+								<Textarea
+									id="tr-reason"
+									name="reason"
+									rows={2}
+									maxlength={500}
+									bind:value={transferReason}
+									aria-describedby={describedBy}
+								/>
+							{/snippet}
+						</Field>
+
+						<p class="text-xs text-muted">
+							Transferring resets status to New and clears the current assignee.
+						</p>
+
+						<Button type="submit" variant="secondary" fullWidth loading={transferring}>
+							Confirm transfer
+						</Button>
+					</form>
+				{/if}
+			</Card>
+		{/if}
+
+		{#if data.permissions.isDeptStaff && data.auditEvents.length > 0}
+			<Card>
+				<h2 class="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">
+					Activity history
+				</h2>
+				<ol class="space-y-2.5 text-xs">
+					{#each data.auditEvents as ev (ev.id)}
+						{@const meta = getAuditActionMeta(ev.action)}
+						<li class="border-l-2 border-border pl-3">
+							<div class="flex items-center gap-1.5">
+								<Badge variant={meta.variant}>{meta.label}</Badge>
+								<span class="text-muted" title={formatAbsoluteManila(ev.created_at)}>
+									{formatRelativeManila(ev.created_at)}
+								</span>
+							</div>
+							<p class="mt-1 text-text">{ev.summary}</p>
+						</li>
+					{/each}
+				</ol>
+			</Card>
+		{/if}
+	</div>
 </div>

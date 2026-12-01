@@ -11,27 +11,34 @@
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 
-	let email = $state('');
+	let identifier = $state('');
 	let password = $state('');
 	let showPassword = $state(false);
 	let submitting = $state(false);
 
 	$effect(() => {
-		if (form?.email) {
-			email = form.email;
+		if (form?.identifier) {
+			identifier = form.identifier;
 		}
 	});
 </script>
 
-<PublicShell title="Staff sign in — IT Help Desk" showStaffLink={false} narrow>
+<PublicShell title="Sign in — Ticket Management System" showStaffLink={false} narrow>
 	<Card>
-		<PageHeader title="Staff sign in" subtitle="IT Help Desk dashboard" />
+		<PageHeader
+			title="Sign in"
+			subtitle="Use your email address or ID number to access the ticket portal."
+		/>
 
 		{#if form?.error}
 			<Alert variant="danger" class="mb-4">{form.error}</Alert>
 		{:else if data.disabledNotice}
 			<Alert variant="danger" class="mb-4">
-				Your account is disabled. Contact your administrator.
+				Your account is disabled or inactive. Contact your administrator.
+			</Alert>
+		{:else if data.activatedNotice}
+			<Alert variant="success" class="mb-4">
+				Your account has been activated. Sign in with your new password.
 			</Alert>
 		{/if}
 
@@ -48,15 +55,16 @@
 		>
 			<input type="hidden" name="next" value={data.next} />
 
-			<Field id="login-email" label="Email" required>
+			<Field id="login-identifier" label="Email or ID number" required>
 				{#snippet children(describedBy)}
 					<Input
-						id="login-email"
-						name="email"
-						type="email"
-						autocomplete="email"
+						id="login-identifier"
+						name="identifier"
+						type="text"
+						autocomplete="username"
+						placeholder="e.g. name@org.edu or 2026-0001"
 						required
-						bind:value={email}
+						bind:value={identifier}
 						aria-describedby={describedBy}
 					/>
 				{/snippet}
@@ -91,8 +99,17 @@
 			</Button>
 		</form>
 
-		<p class="mt-4 text-center text-xs text-muted">
-			Forgot your password? Ask your administrator to reset it.
-		</p>
+		<div class="mt-5 space-y-2 border-t border-border pt-4 text-center text-xs text-muted">
+			<p>
+				First time here with an ID &amp; activation code?
+				<a
+					href="/activate"
+					class="font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring rounded-sm"
+				>
+					Activate your account
+				</a>
+			</p>
+			<p>Forgot your password? Ask your administrator to reset it.</p>
+		</div>
 	</Card>
 </PublicShell>

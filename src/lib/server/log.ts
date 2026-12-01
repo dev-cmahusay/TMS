@@ -3,6 +3,9 @@ export interface ErrorMeta {
 	statusCode?: number;
 	code?: string;
 	action?: string;
+	count?: number;
+	departmentId?: string;
+	userId?: string;
 }
 
 /**

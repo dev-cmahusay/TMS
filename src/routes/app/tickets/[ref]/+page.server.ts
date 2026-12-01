@@ -2,24 +2,29 @@ import { error, fail } from '@sveltejs/kit';
 import {
 	buildAssignmentAudit,
 	buildPriorityAuditSummary,
-	buildStatusAuditSummary
+	buildStatusAuditSummary,
+	buildTransferAuditSummary
 } from '$lib/audit/format';
-import type { AuditAction, EmailStatus } from '$lib/database.types';
+import type { AuditAction } from '$lib/database.types';
+import {
+	canHandleDepartment,
+	hasPermission,
+	isStaffForDepartment
+} from '$lib/permissions';
 import { noteSchema, replySchema } from '$lib/schemas/message';
-import { ticketUpdateSchema } from '$lib/schemas/ticket-update';
+import { ticketTransferSchema, ticketUpdateSchema } from '$lib/schemas/ticket-update';
 import { ATTACHMENTS_BUCKET } from '$lib/server/attachments';
 import { recordAuditLogs, type AuditEntryInput } from '$lib/server/audit';
-import { sendNotificationEmail } from '$lib/server/email/send';
-import {
-	buildReplyEmail,
-	buildResolvedEmail,
-	DEFAULT_RESOLUTION_NOTE
-} from '$lib/server/email/templates';
+import { requireActiveUser } from '$lib/server/auth';
 import { logError } from '$lib/server/log';
+import { createNotifications, notifyDepartmentMembers } from '$lib/server/notifications';
 import { getSupabaseAdmin } from '$lib/server/supabase-admin';
 import { canAssignTarget, resolveTicketUpdate } from '$lib/tickets/transitions';
-import type { TicketPriority, TicketStatus, UserRole } from '$lib/ui/status';
+import type { TicketPriority, TicketStatus } from '$lib/ui/status';
 import type { Actions, PageServerLoad } from './$types';
+
+const DEFAULT_RESOLUTION_NOTE =
+	'This ticket has been marked as resolved. If the issue continues, you can reopen it directly in the portal.';
 
 export const load: PageServerLoad = async ({ locals, params, parent }) => {
 	const { profile: viewer } = await parent();
@@ -28,7 +33,7 @@ export const load: PageServerLoad = async ({ locals, params, parent }) => {
 	const { data: ticket, error: ticketErr } = await locals.supabase
 		.from('tickets')
 		.select(
-			'id, ref, customer_name, customer_email, customer_phone, category_id, description, status, priority, assignee_id, created_at, updated_at, resolved_at, categories(name), profiles!tickets_assignee_id_fkey(id, full_name, role, is_active)'
+			'id, ref, requester_id, department_id, category_id, subject, description, status, priority, assignee_id, created_at, updated_at, resolved_at, departments(id, name, code), categories(name), requester:profiles!tickets_requester_id_fkey(id, full_name, external_id, contact_number), assignee:profiles!tickets_assignee_id_fkey(id, full_name, status)'
 		)
 		.eq('ref', ref)
 		.single();
@@ -37,30 +42,52 @@ export const load: PageServerLoad = async ({ locals, params, parent }) => {
 		error(404, 'Ticket not found.');
 	}
 
-	const [{ data: messages }, { data: attachmentRows }, { data: staffRows }, { data: auditRows }] =
-		await Promise.all([
-			locals.supabase
-				.from('ticket_messages')
-				.select('id, author_id, body, is_internal, email_status, created_at, profiles(full_name)')
-				.eq('ticket_id', ticket.id)
-				.order('created_at', { ascending: true }),
-			locals.supabase
-				.from('ticket_attachments')
-				.select('id, storage_path, mime_type, size_bytes, created_at')
-				.eq('ticket_id', ticket.id)
-				.order('created_at', { ascending: true }),
-			locals.supabase
-				.from('profiles')
-				.select('id, full_name, role, is_active')
-				.eq('is_active', true)
-				.order('full_name', { ascending: true }),
-			locals.supabase
-				.from('audit_logs')
-				.select('id, actor_name, action, summary, created_at')
-				.eq('entity_type', 'ticket')
-				.eq('entity_id', ticket.id)
-				.order('created_at', { ascending: true })
-		]);
+	const isDeptStaff = isStaffForDepartment(viewer, ticket.department_id);
+	const isHandler = canHandleDepartment(viewer, ticket.department_id);
+	const canAssign = isHandler && hasPermission(viewer, 'tickets.assign');
+	const canTransfer = isHandler && hasPermission(viewer, 'tickets.transfer');
+	const isRequester = ticket.requester_id === viewer.id;
+
+	// Auto-mark unread notifications for this ticket as read for the viewer
+	await locals.supabase
+		.from('notifications')
+		.update({ is_read: true })
+		.eq('user_id', viewer.id)
+		.eq('ticket_id', ticket.id)
+		.eq('is_read', false);
+
+	const [
+		{ data: messages },
+		{ data: attachmentRows },
+		{ data: auditRows },
+		deptHandlers,
+		transferOptions
+	] = await Promise.all([
+		locals.supabase
+			.from('ticket_messages')
+			.select('id, author_id, body, is_internal, created_at, profiles(full_name)')
+			.eq('ticket_id', ticket.id)
+			.order('created_at', { ascending: true }),
+		locals.supabase
+			.from('ticket_attachments')
+			.select('id, storage_path, mime_type, size_bytes, created_at')
+			.eq('ticket_id', ticket.id)
+			.order('created_at', { ascending: true }),
+		isDeptStaff
+			? locals.supabase
+					.from('audit_logs')
+					.select('id, actor_name, action, summary, created_at')
+					.eq('entity_type', 'ticket')
+					.eq('entity_id', ticket.id)
+					.order('created_at', { ascending: true })
+			: Promise.resolve({ data: [] }),
+		isHandler
+			? loadDepartmentHandlers(ticket.department_id, viewer.id, canAssign)
+			: Promise.resolve([]),
+		canTransfer
+			? loadTransferDepartments(locals.supabase, ticket.department_id)
+			: Promise.resolve([])
+	]);
 
 	const paths = (attachmentRows ?? []).map((a) => a.storage_path);
 	const signedUrlMap = new Map<string, string>();
@@ -81,38 +108,50 @@ export const load: PageServerLoad = async ({ locals, params, parent }) => {
 		}
 	}
 
+	const department = ticket.departments as unknown as {
+		id: string;
+		name: string;
+		code: string | null;
+	} | null;
 	const category = ticket.categories as unknown as { name: string } | null;
-	const assignee = ticket.profiles as unknown as {
+	const requester = ticket.requester as unknown as {
 		id: string;
 		full_name: string;
-		role: UserRole;
-		is_active: boolean;
+		external_id: string | null;
+		contact_number: string | null;
+	} | null;
+	const assignee = ticket.assignee as unknown as {
+		id: string;
+		full_name: string;
+		status: string;
 	} | null;
 
-	const assignableStaff = (staffRows ?? [])
-		.filter((s) => viewer.role === 'admin' || s.id === viewer.id)
-		.map((s) => ({
-			id: s.id,
-			full_name: s.full_name,
-			role: s.role as UserRole
-		}));
-
 	return {
-		viewerRole: viewer.role as UserRole,
+		permissions: {
+			isDeptStaff,
+			isHandler,
+			canAssign,
+			canTransfer,
+			isRequester
+		},
 		ticket: {
 			id: ticket.id,
 			ref: ticket.ref,
-			customer_name: ticket.customer_name,
-			customer_email: ticket.customer_email,
-			customer_phone: ticket.customer_phone,
-			category_name: category?.name ?? 'Unknown',
+			subject: ticket.subject,
 			description: ticket.description,
+			department_id: ticket.department_id,
+			department_name: department?.name ?? 'Unknown',
+			department_code: department?.code ?? null,
+			category_name: category?.name ?? 'Unknown',
+			requester_id: ticket.requester_id,
+			requester_name: requester?.full_name ?? 'Legacy requester',
+			requester_external_id: requester?.external_id ?? null,
+			requester_contact: requester?.contact_number ?? null,
 			status: ticket.status as TicketStatus,
 			priority: ticket.priority as TicketPriority,
 			assignee_id: ticket.assignee_id,
 			assignee_name: assignee?.full_name ?? null,
-			assignee_role: assignee?.role ?? null,
-			assignee_inactive: assignee ? !assignee.is_active : false,
+			assignee_inactive: assignee ? assignee.status !== 'active' : false,
 			created_at: ticket.created_at,
 			updated_at: ticket.updated_at,
 			resolved_at: ticket.resolved_at
@@ -123,9 +162,9 @@ export const load: PageServerLoad = async ({ locals, params, parent }) => {
 				id: m.id,
 				author_id: m.author_id,
 				author_name: author?.full_name ?? null,
+				is_from_requester: Boolean(m.author_id && m.author_id === ticket.requester_id),
 				body: m.body,
 				is_internal: m.is_internal,
-				email_status: m.email_status as EmailStatus | null,
 				created_at: m.created_at
 			};
 		}),
@@ -142,25 +181,97 @@ export const load: PageServerLoad = async ({ locals, params, parent }) => {
 			size_bytes: a.size_bytes,
 			url: signedUrlMap.get(a.storage_path) ?? null
 		})),
-		activeStaff: assignableStaff
+		assignableStaff: deptHandlers,
+		transferDepartments: transferOptions
 	};
 };
 
-async function requireStaff(locals: App.Locals) {
-	const { user } = await locals.safeGetSession();
-	if (!user) error(401, 'Sign in required.');
-	const { data: profile } = await locals.supabase
-		.from('profiles')
-		.select('id, full_name, role, is_active')
-		.eq('id', user.id)
-		.single();
-	if (!profile || !profile.is_active) error(403, 'Account disabled.');
-	return profile;
+async function loadDepartmentHandlers(
+	departmentId: string,
+	viewerId: string,
+	canAssign: boolean
+): Promise<Array<{ id: string; full_name: string }>> {
+	try {
+		const admin = getSupabaseAdmin();
+		const [{ data: deptMembers }, { data: handlePerms }, { data: viewAllPerms }] =
+			await Promise.all([
+				admin
+					.from('user_departments')
+					.select('user_id')
+					.eq('department_id', departmentId),
+				admin
+					.from('role_permissions')
+					.select('role_id')
+					.eq('permission', 'tickets.handle'),
+				admin
+					.from('role_permissions')
+					.select('role_id')
+					.eq('permission', 'tickets.view_all')
+			]);
+
+		const memberSet = new Set((deptMembers ?? []).map((m) => m.user_id));
+		const handleRoles = new Set((handlePerms ?? []).map((r) => r.role_id));
+		const viewAllRoles = new Set((viewAllPerms ?? []).map((r) => r.role_id));
+
+		const { data: profiles } = await admin
+			.from('profiles')
+			.select('id, full_name, role_id')
+			.eq('status', 'active')
+			.order('full_name', { ascending: true });
+
+		return (profiles ?? [])
+			.filter((p) => {
+				const eligible =
+					viewAllRoles.has(p.role_id) ||
+					(handleRoles.has(p.role_id) && memberSet.has(p.id));
+				if (!eligible) return false;
+				return canAssign || p.id === viewerId;
+			})
+			.map((p) => ({ id: p.id, full_name: p.full_name }));
+	} catch {
+		return [];
+	}
+}
+
+async function loadTransferDepartments(
+	supabase: App.Locals['supabase'],
+	currentDepartmentId: string
+): Promise<Array<{ id: string; name: string; categories: Array<{ id: number; name: string }> }>> {
+	const [{ data: depts }, { data: cats }] = await Promise.all([
+		supabase
+			.from('departments')
+			.select('id, name')
+			.eq('is_active', true)
+			.neq('id', currentDepartmentId)
+			.order('sort_order', { ascending: true })
+			.order('name', { ascending: true }),
+		supabase
+			.from('categories')
+			.select('id, department_id, name')
+			.eq('is_active', true)
+			.order('sort_order', { ascending: true })
+			.order('name', { ascending: true })
+	]);
+
+	const catMap = new Map<string, Array<{ id: number; name: string }>>();
+	for (const c of cats ?? []) {
+		const list = catMap.get(c.department_id) ?? [];
+		list.push({ id: c.id, name: c.name });
+		catMap.set(c.department_id, list);
+	}
+
+	return (depts ?? [])
+		.map((d) => ({
+			id: d.id,
+			name: d.name,
+			categories: catMap.get(d.id) ?? []
+		}))
+		.filter((d) => d.categories.length > 0);
 }
 
 export const actions: Actions = {
 	update: async ({ request, locals, params }) => {
-		const profile = await requireStaff(locals);
+		const profile = await requireActiveUser(locals);
 		const ref = params.ref.toUpperCase();
 		const formData = await request.formData();
 
@@ -182,13 +293,17 @@ export const actions: Actions = {
 		const { data: current, error: fetchErr } = await locals.supabase
 			.from('tickets')
 			.select(
-				'id, ref, customer_name, customer_email, status, priority, assignee_id, updated_at, profiles!tickets_assignee_id_fkey(id, full_name, role)'
+				'id, ref, requester_id, department_id, subject, status, priority, assignee_id, updated_at, assignee:profiles!tickets_assignee_id_fkey(id, full_name)'
 			)
 			.eq('ref', ref)
 			.single();
 
 		if (fetchErr || !current) {
 			error(404, 'Ticket not found.');
+		}
+
+		if (!canHandleDepartment(profile, current.department_id)) {
+			error(403, 'You do not have permission to manage tickets in this department.');
 		}
 
 		const resolution = resolveTicketUpdate({
@@ -204,10 +319,9 @@ export const actions: Actions = {
 			return fail(400, { updateError: resolution.error });
 		}
 
-		const prevAssignee = current.profiles as unknown as {
+		const prevAssignee = current.assignee as unknown as {
 			id: string;
 			full_name: string;
-			role: UserRole;
 		} | null;
 
 		let nextAssigneeName: string | null = prevAssignee?.full_name ?? null;
@@ -215,7 +329,7 @@ export const actions: Actions = {
 		if (resolution.assigneeId !== current.assignee_id) {
 			const assignGuard = canAssignTarget({
 				actorId: profile.id,
-				actorRole: profile.role as UserRole,
+				canAssign: hasPermission(profile, 'tickets.assign'),
 				currentAssigneeId: current.assignee_id,
 				targetAssigneeId: resolution.assigneeId
 			});
@@ -229,12 +343,12 @@ export const actions: Actions = {
 			} else {
 				const { data: targetProfile } = await locals.supabase
 					.from('profiles')
-					.select('id, full_name, role, is_active')
+					.select('id, full_name, status')
 					.eq('id', resolution.assigneeId)
 					.single();
 
-				if (!targetProfile || !targetProfile.is_active) {
-					return fail(400, { updateError: 'Selected assignee is not an active staff member.' });
+				if (!targetProfile || targetProfile.status !== 'active') {
+					return fail(400, { updateError: 'Selected assignee is not an active user.' });
 				}
 
 				nextAssigneeName = targetProfile.full_name;
@@ -265,7 +379,7 @@ export const actions: Actions = {
 			});
 		}
 
-		// Record immutable audit trail entries
+		// Record immutable audit trail
 		const auditEntries: AuditEntryInput[] = [];
 
 		if (resolution.assigneeId !== current.assignee_id) {
@@ -341,89 +455,257 @@ export const actions: Actions = {
 
 		await recordAuditLogs(locals.supabase, auditEntries);
 
+		// Post public message if entering waiting_on_requester or resolved
 		const enteringWaiting =
-			resolution.status === 'waiting_on_customer' && current.status !== 'waiting_on_customer';
+			resolution.status === 'waiting_on_requester' && current.status !== 'waiting_on_requester';
 		const enteringResolved = resolution.status === 'resolved' && current.status !== 'resolved';
+
+		const notificationsToSend = [];
+
+		if (
+			resolution.assigneeId &&
+			resolution.assigneeId !== current.assignee_id &&
+			resolution.assigneeId !== profile.id
+		) {
+			notificationsToSend.push({
+				userId: resolution.assigneeId,
+				ticketId: current.id,
+				type: 'ticket.assigned' as const,
+				title: `Assigned to ${current.ref}`,
+				body: `${profile.full_name} assigned "${current.subject}" to you.`
+			});
+		}
 
 		if (enteringWaiting || enteringResolved) {
 			const messageBody = enteringWaiting
 				? parsed.data.reply_body
 				: parsed.data.resolution_note || DEFAULT_RESOLUTION_NOTE;
 
-			const { data: insertedMsg, error: msgErr } = await locals.supabase
-				.from('ticket_messages')
-				.insert({
-					ticket_id: current.id,
-					author_id: profile.id,
-					body: messageBody,
-					is_internal: false,
-					email_status: 'pending'
-				})
-				.select('id')
-				.single();
+			const { error: msgErr } = await locals.supabase.from('ticket_messages').insert({
+				ticket_id: current.id,
+				author_id: profile.id,
+				body: messageBody,
+				is_internal: false
+			});
 
-			if (msgErr || !insertedMsg) {
-				logError('ticket.update-message', msgErr ?? 'Insert failed', { ticketRef: current.ref });
+			if (msgErr) {
+				logError('ticket.update-message', msgErr, { ticketRef: current.ref });
 				return fail(500, {
-					updateError: 'Status saved, but the reply was not saved. Please send it again.'
+					updateError: 'Status saved, but the message was not saved. Please post your reply below.'
 				});
 			}
 
-			const emailContent = enteringResolved
-				? buildResolvedEmail({
-						ref: current.ref,
-						customerName: current.customer_name,
-						resolutionNote: messageBody
-					})
-				: buildReplyEmail({
-						ref: current.ref,
-						customerName: current.customer_name,
-						replyBody: messageBody
-					});
-
-			const status = await sendNotificationEmail({
-				to: current.customer_email,
-				ref: current.ref,
-				content: emailContent
-			});
-
-			try {
-				const admin = getSupabaseAdmin();
-				await admin
-					.from('ticket_messages')
-					.update({ email_status: status })
-					.eq('id', insertedMsg.id);
-			} catch (err) {
-				logError('ticket.update-email-status', err, { ticketRef: current.ref });
+			if (current.requester_id && current.requester_id !== profile.id) {
+				notificationsToSend.push({
+					userId: current.requester_id,
+					ticketId: current.id,
+					type: enteringResolved ? ('ticket.resolved' as const) : ('ticket.replied' as const),
+					title: enteringResolved
+						? `${current.ref} marked as resolved`
+						: `Action needed on ${current.ref}`,
+					body: `${profile.full_name}: ${messageBody.slice(0, 200)}`
+				});
 			}
+		} else if (
+			resolution.status !== current.status &&
+			current.requester_id &&
+			current.requester_id !== profile.id
+		) {
+			notificationsToSend.push({
+				userId: current.requester_id,
+				ticketId: current.id,
+				type: 'ticket.status_changed' as const,
+				title: `${current.ref} status updated`,
+				body: `${profile.full_name} updated your ticket "${current.subject}" to ${resolution.status.replace(/_/g, ' ')}.`
+			});
 		}
+
+		await createNotifications(notificationsToSend);
 
 		return { updated: true };
 	},
 
+	transfer: async ({ request, locals, params }) => {
+		const profile = await requireActiveUser(locals);
+		const ref = params.ref.toUpperCase();
+		const formData = await request.formData();
+
+		const parsed = ticketTransferSchema.safeParse({
+			department_id: String(formData.get('department_id') ?? ''),
+			category_id: String(formData.get('category_id') ?? ''),
+			reason: String(formData.get('reason') ?? ''),
+			expected_updated_at: String(formData.get('expected_updated_at') ?? '')
+		});
+
+		if (!parsed.success) {
+			return fail(400, {
+				transferError: parsed.error.issues[0]?.message ?? 'Choose a target department and category.'
+			});
+		}
+
+		const { data: current } = await locals.supabase
+			.from('tickets')
+			.select('id, ref, requester_id, department_id, subject, status, updated_at, departments(name)')
+			.eq('ref', ref)
+			.single();
+
+		if (!current) error(404, 'Ticket not found.');
+
+		if (
+			!canHandleDepartment(profile, current.department_id) ||
+			!hasPermission(profile, 'tickets.transfer')
+		) {
+			error(403, 'You do not have permission to transfer this ticket.');
+		}
+
+		if (current.status === 'resolved') {
+			return fail(400, { transferError: 'Reopen the ticket before transferring it.' });
+		}
+
+		if (parsed.data.department_id === current.department_id) {
+			return fail(400, { transferError: 'Ticket is already in that department.' });
+		}
+
+		const [{ data: targetDept }, { data: targetCat }] = await Promise.all([
+			locals.supabase
+				.from('departments')
+				.select('id, name, is_active')
+				.eq('id', parsed.data.department_id)
+				.single(),
+			locals.supabase
+				.from('categories')
+				.select('id, name, department_id, is_active')
+				.eq('id', parsed.data.category_id)
+				.single()
+		]);
+
+		if (!targetDept || !targetDept.is_active) {
+			return fail(400, { transferError: 'Choose an active target department.' });
+		}
+		if (!targetCat || !targetCat.is_active || targetCat.department_id !== targetDept.id) {
+			return fail(400, { transferError: 'Choose an active category in the target department.' });
+		}
+
+		const { data: updated, error: updateErr } = await locals.supabase
+			.from('tickets')
+			.update({
+				department_id: targetDept.id,
+				category_id: targetCat.id,
+				assignee_id: null,
+				status: 'new'
+			})
+			.eq('id', current.id)
+			.eq('updated_at', parsed.data.expected_updated_at)
+			.select('id')
+			.maybeSingle();
+
+		if (updateErr) {
+			logError('ticket.transfer', updateErr, { ticketRef: current.ref });
+			return fail(400, { transferError: updateErr.message });
+		}
+		if (!updated) {
+			return fail(409, {
+				transferError: 'This ticket was changed by someone else. Reload and try again.'
+			});
+		}
+
+		const fromDept = (current.departments as unknown as { name: string } | null)?.name ?? 'Previous department';
+		const reasonSuffix = parsed.data.reason ? ` Reason: ${parsed.data.reason}` : '';
+
+		try {
+			const admin = getSupabaseAdmin();
+			await admin.from('ticket_messages').insert({
+				ticket_id: current.id,
+				author_id: null,
+				body: `Ticket transferred from ${fromDept} to ${targetDept.name} (${targetCat.name}) by ${profile.full_name}.${reasonSuffix}`,
+				is_internal: false
+			});
+		} catch (err) {
+			logError('ticket.transfer-msg', err, { ticketRef: current.ref });
+		}
+
+		await recordAuditLogs(locals.supabase, [
+			{
+				actorId: profile.id,
+				actorName: profile.full_name,
+				action: 'ticket.transferred',
+				entityType: 'ticket',
+				entityId: current.id,
+				entityLabel: current.ref,
+				summary: buildTransferAuditSummary({
+					actorName: profile.full_name,
+					ticketRef: current.ref,
+					fromDepartment: fromDept,
+					toDepartment: targetDept.name
+				}),
+				metadata: {
+					ticket_ref: current.ref,
+					from_department_id: current.department_id,
+					from_department_name: fromDept,
+					to_department_id: targetDept.id,
+					to_department_name: targetDept.name,
+					reason: parsed.data.reason || null
+				}
+			}
+		]);
+
+		await notifyDepartmentMembers({
+			departmentId: targetDept.id,
+			excludeUserId: profile.id,
+			ticketId: current.id,
+			type: 'ticket.transferred',
+			title: `${current.ref} transferred to ${targetDept.name}`,
+			body: `${current.subject}${reasonSuffix}`
+		});
+
+		if (current.requester_id && current.requester_id !== profile.id) {
+			await createNotifications([
+				{
+					userId: current.requester_id,
+					ticketId: current.id,
+					type: 'ticket.transferred',
+					title: `${current.ref} routed to ${targetDept.name}`,
+					body: `Your ticket was transferred from ${fromDept} to ${targetDept.name}.`
+				}
+			]);
+		}
+
+		return { transferred: true };
+	},
+
 	reopen: async ({ request, locals, params }) => {
-		const profile = await requireStaff(locals);
+		const profile = await requireActiveUser(locals);
 		const ref = params.ref.toUpperCase();
 		const formData = await request.formData();
 		const expectedUpdatedAt = String(formData.get('expected_updated_at') ?? '');
 
 		const { data: current } = await locals.supabase
 			.from('tickets')
-			.select('id, ref, status, assignee_id')
+			.select('id, ref, requester_id, department_id, subject, status, assignee_id')
 			.eq('ref', ref)
 			.single();
 
 		if (!current) error(404, 'Ticket not found.');
+
+		const isHandler = canHandleDepartment(profile, current.department_id);
+		const isRequester = current.requester_id === profile.id;
+		if (!isHandler && !isRequester) {
+			error(403, 'You do not have permission to reopen this ticket.');
+		}
 		if (current.status !== 'resolved') {
 			return fail(400, { updateError: 'Only resolved tickets can be reopened.' });
 		}
 
+		const updatePayload: { status: TicketStatus; assignee_id?: string | null } = {
+			status: 'in_progress'
+		};
+		if (isHandler && current.assignee_id === null) {
+			updatePayload.assignee_id = profile.id;
+		}
+
 		const { data: updated, error: updateErr } = await locals.supabase
 			.from('tickets')
-			.update({
-				status: 'in_progress',
-				assignee_id: current.assignee_id ?? profile.id
-			})
+			.update(updatePayload)
 			.eq('id', current.id)
 			.eq('updated_at', expectedUpdatedAt)
 			.select('id')
@@ -440,7 +722,19 @@ export const actions: Actions = {
 			});
 		}
 
-		const reopenEntries: AuditEntryInput[] = [
+		try {
+			const admin = getSupabaseAdmin();
+			await admin.from('ticket_messages').insert({
+				ticket_id: current.id,
+				author_id: null,
+				body: `Ticket reopened by ${profile.full_name}.`,
+				is_internal: false
+			});
+		} catch (err) {
+			logError('ticket.reopen-msg', err, { ticketRef: current.ref });
+		}
+
+		await recordAuditLogs(locals.supabase, [
 			{
 				actorId: profile.id,
 				actorName: profile.full_name,
@@ -451,34 +745,47 @@ export const actions: Actions = {
 				summary: `${profile.full_name} reopened ${current.ref}`,
 				metadata: { ticket_ref: current.ref }
 			}
-		];
+		]);
 
-		if (current.assignee_id === null) {
-			reopenEntries.push({
-				actorId: profile.id,
-				actorName: profile.full_name,
-				action: 'ticket.assigned',
-				entityType: 'ticket',
-				entityId: current.id,
-				entityLabel: current.ref,
-				summary: `${profile.full_name} assigned ${current.ref} to ${profile.full_name}`,
-				metadata: {
-					ticket_ref: current.ref,
-					from_assignee_id: null,
-					from_assignee_name: null,
-					to_assignee_id: profile.id,
-					to_assignee_name: profile.full_name
+		// Notify the other party
+		if (isRequester) {
+			if (current.assignee_id && current.assignee_id !== profile.id) {
+				await createNotifications([
+					{
+						userId: current.assignee_id,
+						ticketId: current.id,
+						type: 'ticket.reopened',
+						title: `${current.ref} reopened by requester`,
+						body: `${profile.full_name} reopened "${current.subject}".`
+					}
+				]);
+			} else {
+				await notifyDepartmentMembers({
+					departmentId: current.department_id,
+					excludeUserId: profile.id,
+					ticketId: current.id,
+					type: 'ticket.reopened',
+					title: `${current.ref} reopened`,
+					body: `${profile.full_name} reopened "${current.subject}".`
+				});
+			}
+		} else if (current.requester_id && current.requester_id !== profile.id) {
+			await createNotifications([
+				{
+					userId: current.requester_id,
+					ticketId: current.id,
+					type: 'ticket.reopened',
+					title: `${current.ref} reopened`,
+					body: `${profile.full_name} reopened your ticket "${current.subject}".`
 				}
-			});
+			]);
 		}
-
-		await recordAuditLogs(locals.supabase, reopenEntries);
 
 		return { reopened: true };
 	},
 
 	note: async ({ request, locals, params }) => {
-		const profile = await requireStaff(locals);
+		const profile = await requireActiveUser(locals);
 		const ref = params.ref.toUpperCase();
 		const formData = await request.formData();
 
@@ -492,17 +799,20 @@ export const actions: Actions = {
 
 		const { data: ticket } = await locals.supabase
 			.from('tickets')
-			.select('id')
+			.select('id, department_id')
 			.eq('ref', ref)
 			.single();
 		if (!ticket) error(404, 'Ticket not found.');
+
+		if (!canHandleDepartment(profile, ticket.department_id)) {
+			error(403, 'Only department handlers can add internal notes.');
+		}
 
 		const { error: insertErr } = await locals.supabase.from('ticket_messages').insert({
 			ticket_id: ticket.id,
 			author_id: profile.id,
 			body: parsed.data.body,
-			is_internal: true,
-			email_status: null
+			is_internal: true
 		});
 
 		if (insertErr) {
@@ -517,7 +827,7 @@ export const actions: Actions = {
 	},
 
 	reply: async ({ request, locals, params }) => {
-		const profile = await requireStaff(locals);
+		const profile = await requireActiveUser(locals);
 		const ref = params.ref.toUpperCase();
 		const formData = await request.formData();
 
@@ -531,51 +841,73 @@ export const actions: Actions = {
 
 		const { data: ticket } = await locals.supabase
 			.from('tickets')
-			.select('id, ref, customer_name, customer_email')
+			.select('id, ref, requester_id, department_id, subject, status, assignee_id')
 			.eq('ref', ref)
 			.single();
 		if (!ticket) error(404, 'Ticket not found.');
 
-		const { data: insertedMsg, error: insertErr } = await locals.supabase
-			.from('ticket_messages')
-			.insert({
-				ticket_id: ticket.id,
-				author_id: profile.id,
-				body: parsed.data.body,
-				is_internal: false,
-				email_status: 'pending'
-			})
-			.select('id')
-			.single();
+		const isHandler = canHandleDepartment(profile, ticket.department_id);
+		const isRequester = ticket.requester_id === profile.id;
 
-		if (insertErr || !insertedMsg) {
-			logError('ticket.reply', insertErr ?? 'Insert failed', { ticketRef: ref });
+		if (!isHandler && !isRequester) {
+			error(403, 'You do not have permission to reply to this ticket.');
+		}
+
+		const { error: insertErr } = await locals.supabase.from('ticket_messages').insert({
+			ticket_id: ticket.id,
+			author_id: profile.id,
+			body: parsed.data.body,
+			is_internal: false
+		});
+
+		if (insertErr) {
+			logError('ticket.reply', insertErr, { ticketRef: ref });
 			return fail(500, {
 				composerError: 'Could not save reply. Please try again.',
 				composerMode: 'reply' as const
 			});
 		}
 
-		const emailContent = buildReplyEmail({
-			ref: ticket.ref,
-			customerName: ticket.customer_name,
-			replyBody: parsed.data.body
-		});
+		// If the requester replies while waiting_on_requester, auto-move ticket back to in_progress
+		if (isRequester && !isHandler && ticket.status === 'waiting_on_requester') {
+			await locals.supabase
+				.from('tickets')
+				.update({ status: 'in_progress' })
+				.eq('id', ticket.id);
+		}
 
-		const status = await sendNotificationEmail({
-			to: ticket.customer_email,
-			ref: ticket.ref,
-			content: emailContent
-		});
-
-		try {
-			const admin = getSupabaseAdmin();
-			await admin
-				.from('ticket_messages')
-				.update({ email_status: status })
-				.eq('id', insertedMsg.id);
-		} catch (err) {
-			logError('ticket.reply-email-status', err, { ticketRef: ticket.ref });
+		// Send in-app notification to the other side
+		if (isHandler && ticket.requester_id && ticket.requester_id !== profile.id) {
+			await createNotifications([
+				{
+					userId: ticket.requester_id,
+					ticketId: ticket.id,
+					type: 'ticket.replied',
+					title: `New reply on ${ticket.ref}`,
+					body: `${profile.full_name}: ${parsed.data.body.slice(0, 200)}`
+				}
+			]);
+		} else if (isRequester) {
+			if (ticket.assignee_id && ticket.assignee_id !== profile.id) {
+				await createNotifications([
+					{
+						userId: ticket.assignee_id,
+						ticketId: ticket.id,
+						type: 'ticket.replied',
+						title: `Requester replied on ${ticket.ref}`,
+						body: `${profile.full_name}: ${parsed.data.body.slice(0, 200)}`
+					}
+				]);
+			} else {
+				await notifyDepartmentMembers({
+					departmentId: ticket.department_id,
+					excludeUserId: profile.id,
+					ticketId: ticket.id,
+					type: 'ticket.replied',
+					title: `Requester replied on ${ticket.ref}`,
+					body: `${profile.full_name}: ${parsed.data.body.slice(0, 200)}`
+				});
+			}
 		}
 
 		return { replySent: true };

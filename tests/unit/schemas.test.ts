@@ -1,148 +1,174 @@
 import { describe, expect, it } from 'vitest';
-import { categoryNameSchema } from '../../src/lib/schemas/category';
+import { categoryNameSchema, createCategorySchema } from '../../src/lib/schemas/category';
+import { departmentSchema } from '../../src/lib/schemas/department';
 import { noteSchema, replySchema } from '../../src/lib/schemas/message';
-import { createStaffSchema, profileUpdateSchema } from '../../src/lib/schemas/profile';
-import { publicTicketSchema } from '../../src/lib/schemas/ticket';
+import {
+	activateAccountSchema,
+	changePasswordSchema,
+	createUserSchema,
+	directoryEntrySchema,
+	profileUpdateSchema
+} from '../../src/lib/schemas/profile';
+import { roleSchema } from '../../src/lib/schemas/role';
+import { createTicketSchema } from '../../src/lib/schemas/ticket';
+import { ticketTransferSchema } from '../../src/lib/schemas/ticket-update';
 
-describe('publicTicketSchema', () => {
+const SAMPLE_UUID = '11111111-1111-4111-8111-111111111111';
+
+describe('createTicketSchema', () => {
 	const valid = {
-		customer_name: 'Maria Santos',
-		customer_email: 'Maria.Santos@School.Edu.PH ',
-		customer_phone: '0917-123-4567',
-		category_id: '1',
-		description: 'The projector in Room 204 has no HDMI signal.',
-		privacy_consent: true as const
+		department_id: SAMPLE_UUID,
+		category_id: '2',
+		subject: 'Broken ceiling fan in Room 204',
+		description: 'The ceiling fan above row 3 is making a grinding noise and stopped spinning.'
 	};
 
-	it('accepts valid input and normalizes email and phone', () => {
-		const res = publicTicketSchema.safeParse(valid);
+	it('accepts valid multi-department ticket input', () => {
+		const res = createTicketSchema.safeParse(valid);
 		expect(res.success).toBe(true);
 		if (res.success) {
-			expect(res.data.customer_email).toBe('maria.santos@school.edu.ph');
-			expect(res.data.category_id).toBe(1);
+			expect(res.data.department_id).toBe(SAMPLE_UUID);
+			expect(res.data.category_id).toBe(2);
+			expect(res.data.subject).toBe('Broken ceiling fan in Room 204');
 		}
 	});
 
-	it('allows blank phone and maps to null', () => {
-		const res = publicTicketSchema.safeParse({ ...valid, customer_phone: '   ' });
-		expect(res.success).toBe(true);
-		if (res.success) expect(res.data.customer_phone).toBeNull();
-	});
-
-	it('rejects CR/LF injection in customer_name', () => {
-		const res = publicTicketSchema.safeParse({ ...valid, customer_name: 'Maria\r\nBcc:evil@x.com' });
-		expect(res.success).toBe(false);
-		if (!res.success) {
-			expect(res.error.issues[0]?.message).toBe('Enter your name (2–100 characters).');
-		}
-	});
-
-	it('returns exact messages for invalid fields', () => {
-		const badEmail = publicTicketSchema.safeParse({ ...valid, customer_email: 'not-an-email' });
-		expect(badEmail.success).toBe(false);
-		if (!badEmail.success) expect(badEmail.error.issues[0]?.message).toBe('Enter a valid email address.');
-
-		const badPhone = publicTicketSchema.safeParse({ ...valid, customer_phone: 'abc' });
-		expect(badPhone.success).toBe(false);
-		if (!badPhone.success) {
-			expect(badPhone.error.issues[0]?.message).toBe('Enter a valid phone number or leave it blank.');
-		}
-
-		const badCat = publicTicketSchema.safeParse({ ...valid, category_id: '' });
-		expect(badCat.success).toBe(false);
-		if (!badCat.success) expect(badCat.error.issues[0]?.message).toBe('Choose a category.');
-
-		const shortDesc = publicTicketSchema.safeParse({ ...valid, description: 'Broken' });
-		expect(shortDesc.success).toBe(false);
-		if (!shortDesc.success) {
-			expect(shortDesc.error.issues[0]?.message).toBe(
-				'Describe the problem (at least 10 characters).'
-			);
-		}
-
-		const longDesc = publicTicketSchema.safeParse({ ...valid, description: 'a'.repeat(5001) });
-		expect(longDesc.success).toBe(false);
-		if (!longDesc.success) {
-			expect(longDesc.error.issues[0]?.message).toBe('Keep the description under 5,000 characters.');
-		}
-
-		const noConsent = publicTicketSchema.safeParse({ ...valid, privacy_consent: false });
-		expect(noConsent.success).toBe(false);
-		if (!noConsent.success) {
-			expect(noConsent.error.issues[0]?.message).toBe(
-				'Please agree to the privacy notice to continue.'
-			);
-		}
+	it('rejects missing department, short subject, CR/LF injection, and short description', () => {
+		expect(createTicketSchema.safeParse({ ...valid, department_id: 'not-a-uuid' }).success).toBe(false);
+		expect(createTicketSchema.safeParse({ ...valid, subject: 'Hi' }).success).toBe(false);
+		expect(createTicketSchema.safeParse({ ...valid, subject: 'Line1\nLine2' }).success).toBe(false);
+		expect(createTicketSchema.safeParse({ ...valid, description: 'Too short' }).success).toBe(false);
+		expect(createTicketSchema.safeParse({ ...valid, category_id: '' }).success).toBe(false);
 	});
 });
 
-describe('staff schemas', () => {
-	it('validates notes, replies, categories, and profiles', () => {
-		expect(noteSchema.safeParse({ body: '  ' }).success).toBe(false);
-		expect(replySchema.safeParse({ body: 'Fixed cable.' }).success).toBe(true);
-		expect(categoryNameSchema.safeParse({ name: 'A' }).success).toBe(false);
-		expect(categoryNameSchema.safeParse({ name: 'Printers' }).success).toBe(true);
-		expect(
-			profileUpdateSchema.safeParse({ full_name: 'Ana Cruz', role: 'admin', is_active: true })
-				.success
-		).toBe(true);
-	});
-
-	it('validates createStaffSchema inputs and normalizes email', () => {
-		const ok = createStaffSchema.safeParse({
-			full_name: ' Juan Dela Cruz ',
-			email: ' Juan.Agent@School.Edu.PH ',
-			password: 'TempPassword123',
-			role: 'agent'
+describe('department, category, role, and transfer schemas', () => {
+	it('validates departmentSchema and normalizes code to uppercase', () => {
+		const ok = departmentSchema.safeParse({
+			name: ' Facilities & Maintenance ',
+			code: 'fac',
+			description: 'Repairs and rooms'
 		});
 		expect(ok.success).toBe(true);
 		if (ok.success) {
-			expect(ok.data.full_name).toBe('Juan Dela Cruz');
-			expect(ok.data.email).toBe('juan.agent@school.edu.ph');
-			expect(ok.data.role).toBe('agent');
+			expect(ok.data.name).toBe('Facilities & Maintenance');
+			expect(ok.data.code).toBe('FAC');
 		}
 
-		const defaultRole = createStaffSchema.safeParse({
-			full_name: 'Ana Reyes',
-			email: 'ana@school.edu.ph',
-			password: 'TempPassword123'
-		});
-		expect(defaultRole.success).toBe(true);
-		if (defaultRole.success) expect(defaultRole.data.role).toBe('agent');
+		expect(departmentSchema.safeParse({ name: 'A', code: '' }).success).toBe(false);
+		expect(departmentSchema.safeParse({ name: 'Finance', code: 'bad code!' }).success).toBe(false);
+	});
 
-		const shortPw = createStaffSchema.safeParse({
-			full_name: 'Ana Reyes',
-			email: 'ana@school.edu.ph',
-			password: 'short',
-			role: 'agent'
+	it('validates createCategorySchema and categoryNameSchema', () => {
+		expect(categoryNameSchema.safeParse({ name: 'A' }).success).toBe(false);
+		expect(categoryNameSchema.safeParse({ name: 'Plumbing' }).success).toBe(true);
+		expect(
+			createCategorySchema.safeParse({ department_id: SAMPLE_UUID, name: 'Plumbing' }).success
+		).toBe(true);
+		expect(
+			createCategorySchema.safeParse({ department_id: 'bad', name: 'Plumbing' }).success
+		).toBe(false);
+	});
+
+	it('validates roleSchema and deduplicates permissions', () => {
+		const ok = roleSchema.safeParse({
+			name: 'Department Lead',
+			description: 'Manages queue',
+			permissions: ['tickets.create', 'tickets.view_department', 'tickets.create']
 		});
-		expect(shortPw.success).toBe(false);
-		if (!shortPw.success) {
-			expect(shortPw.error.issues[0]?.message).toBe('Password must be at least 8 characters.');
+		expect(ok.success).toBe(true);
+		if (ok.success) {
+			expect(ok.data.permissions).toEqual(['tickets.create', 'tickets.view_department']);
 		}
 
-		const badEmail = createStaffSchema.safeParse({
-			full_name: 'Ana Reyes',
-			email: 'not-an-email',
-			password: 'TempPassword123',
-			role: 'agent'
-		});
-		expect(badEmail.success).toBe(false);
+		expect(
+			roleSchema.safeParse({
+				name: 'Bad Role',
+				permissions: ['not.a.real.permission']
+			}).success
+		).toBe(false);
+	});
 
-		const badRole = createStaffSchema.safeParse({
-			full_name: 'Ana Reyes',
-			email: 'ana@school.edu.ph',
-			password: 'TempPassword123',
-			role: 'superadmin'
-		});
-		expect(badRole.success).toBe(false);
+	it('validates ticketTransferSchema', () => {
+		expect(
+			ticketTransferSchema.safeParse({
+				department_id: SAMPLE_UUID,
+				category_id: '3',
+				reason: 'Belongs to Facilities',
+				expected_updated_at: '2026-12-01T00:00:00Z'
+			}).success
+		).toBe(true);
+	});
+});
 
-		const crlfName = createStaffSchema.safeParse({
-			full_name: 'Ana\nReyes',
-			email: 'ana@school.edu.ph',
-			password: 'TempPassword123',
-			role: 'agent'
+describe('user, directory, activation, and message schemas', () => {
+	it('validates notes and replies', () => {
+		expect(noteSchema.safeParse({ body: '  ' }).success).toBe(false);
+		expect(replySchema.safeParse({ body: 'Replaced fan capacitor.' }).success).toBe(true);
+	});
+
+	it('requires either email or external_id in createUserSchema', () => {
+		const byIdOnly = createUserSchema.safeParse({
+			full_name: 'Juan Dela Cruz',
+			email: '',
+			external_id: '2026-0001',
+			password: 'StrongPassword123',
+			role_id: SAMPLE_UUID,
+			must_change_password: true
 		});
-		expect(crlfName.success).toBe(false);
+		expect(byIdOnly.success).toBe(true);
+
+		const neither = createUserSchema.safeParse({
+			full_name: 'Juan Dela Cruz',
+			email: '',
+			external_id: '',
+			password: 'StrongPassword123',
+			role_id: SAMPLE_UUID
+		});
+		expect(neither.success).toBe(false);
+	});
+
+	it('validates profileUpdateSchema and directoryEntrySchema', () => {
+		expect(
+			profileUpdateSchema.safeParse({
+				full_name: 'Ana Cruz',
+				external_id: 'EMP-01',
+				contact_number: '0917-123-4567',
+				role_id: SAMPLE_UUID,
+				status: 'active'
+			}).success
+		).toBe(true);
+
+		expect(
+			directoryEntrySchema.safeParse({
+				external_id: '2026-0009',
+				full_name: 'Maria Clara',
+				default_role_id: '',
+				default_department_id: ''
+			}).success
+		).toBe(true);
+	});
+
+	it('validates activateAccountSchema and changePasswordSchema', () => {
+		const ok = activateAccountSchema.safeParse({
+			external_id: '2026-0001',
+			claim_code: 'abcd-2345',
+			email: '',
+			password: 'MyOwnPassword123',
+			confirm_password: 'MyOwnPassword123',
+			privacy_consent: true
+		});
+		expect(ok.success).toBe(true);
+		if (ok.success) {
+			expect(ok.data.claim_code).toBe('ABCD2345');
+			expect(ok.data.email).toBeNull();
+		}
+
+		expect(
+			changePasswordSchema.safeParse({
+				new_password: 'Password123',
+				confirm_password: 'DifferentPassword'
+			}).success
+		).toBe(false);
 	});
 });

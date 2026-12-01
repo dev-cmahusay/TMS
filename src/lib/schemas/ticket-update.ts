@@ -33,3 +33,22 @@ export const ticketUpdateSchema = z.object({
 });
 
 export type TicketUpdateInput = z.infer<typeof ticketUpdateSchema>;
+
+export const ticketTransferSchema = z.object({
+	department_id: z.string().uuid('Choose a target department.'),
+	category_id: z.coerce
+		.number({ invalid_type_error: 'Choose a category in the target department.' })
+		.int('Choose a category in the target department.')
+		.positive('Choose a category in the target department.'),
+	reason: z
+		.string()
+		.optional()
+		.default('')
+		.transform((v) => v.trim())
+		.refine((v) => v.length <= 500, {
+			message: 'Keep the transfer reason under 500 characters.'
+		}),
+	expected_updated_at: z.string().min(1, 'Missing ticket version.')
+});
+
+export type TicketTransferInput = z.infer<typeof ticketTransferSchema>;

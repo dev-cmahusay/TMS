@@ -20,6 +20,7 @@ describe('utility helpers', () => {
 			status: 'open',
 			mine: false,
 			assignee: null,
+			department: null,
 			page: 1
 		});
 		expect(
@@ -28,21 +29,28 @@ describe('utility helpers', () => {
 			status: 'open',
 			mine: true,
 			assignee: null,
+			department: null,
 			page: 1
 		});
+		const validUuid = '11111111-2222-3333-4444-555555555555';
 		expect(
-			parseTicketFilters(new URLSearchParams('status=waiting_on_customer&page=3&assignee=unassigned'))
+			parseTicketFilters(
+				new URLSearchParams(
+					`status=waiting_on_requester&page=3&assignee=unassigned&department=${validUuid}`
+				)
+			)
 		).toEqual({
-			status: 'waiting_on_customer',
+			status: 'waiting_on_requester',
 			mine: false,
 			assignee: 'unassigned',
+			department: validUuid,
 			page: 3
 		});
-		const validUuid = '11111111-2222-3333-4444-555555555555';
 		expect(parseTicketFilters(new URLSearchParams(`assignee=${validUuid}`)).assignee).toBe(
 			validUuid
 		);
 		expect(parseTicketFilters(new URLSearchParams('assignee=not-a-uuid')).assignee).toBeNull();
+		expect(parseTicketFilters(new URLSearchParams('department=not-a-uuid')).department).toBeNull();
 	});
 
 	it('masks email addresses', () => {

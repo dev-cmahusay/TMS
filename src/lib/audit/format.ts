@@ -54,20 +54,43 @@ export function buildPriorityAuditSummary(input: {
 	return `${input.actorName} changed ${input.ticketRef} priority from ${getPriorityLabel(input.fromPriority)} to ${getPriorityLabel(input.toPriority)}`;
 }
 
+export function buildTransferAuditSummary(input: {
+	actorName: string;
+	ticketRef: string;
+	fromDepartment: string;
+	toDepartment: string;
+}): string {
+	return `${input.actorName} transferred ${input.ticketRef} from ${input.fromDepartment} to ${input.toDepartment}`;
+}
+
 export const AUDIT_ACTION_META: Record<
 	AuditAction,
 	{ label: string; variant: 'info' | 'success' | 'warning' | 'danger' | 'neutral' }
 > = {
+	'ticket.created': { label: 'Ticket created', variant: 'success' },
 	'ticket.assigned': { label: 'Assigned', variant: 'info' },
 	'ticket.reassigned': { label: 'Reassigned', variant: 'info' },
 	'ticket.unassigned': { label: 'Unassigned', variant: 'warning' },
 	'ticket.status_changed': { label: 'Status', variant: 'neutral' },
 	'ticket.priority_changed': { label: 'Priority', variant: 'warning' },
+	'ticket.transferred': { label: 'Transferred', variant: 'info' },
 	'ticket.reopened': { label: 'Reopened', variant: 'warning' },
-	'staff.created': { label: 'Staff created', variant: 'success' },
-	'staff.updated': { label: 'Staff updated', variant: 'neutral' },
+	'department.created': { label: 'Department added', variant: 'success' },
+	'department.updated': { label: 'Department updated', variant: 'neutral' },
+	'department.deleted': { label: 'Department removed', variant: 'danger' },
 	'category.created': { label: 'Category added', variant: 'success' },
-	'category.updated': { label: 'Category updated', variant: 'neutral' }
+	'category.updated': { label: 'Category updated', variant: 'neutral' },
+	'category.deleted': { label: 'Category removed', variant: 'danger' },
+	'role.created': { label: 'Role added', variant: 'success' },
+	'role.updated': { label: 'Role updated', variant: 'neutral' },
+	'role.deleted': { label: 'Role removed', variant: 'danger' },
+	'staff.created': { label: 'User created', variant: 'success' },
+	'staff.updated': { label: 'User updated', variant: 'neutral' },
+	'user.created': { label: 'User created', variant: 'success' },
+	'user.updated': { label: 'User updated', variant: 'neutral' },
+	'user.activated': { label: 'Account activated', variant: 'success' },
+	'directory.imported': { label: 'Directory imported', variant: 'info' },
+	'directory.deleted': { label: 'Directory entry removed', variant: 'danger' }
 };
 
 export function getAuditActionMeta(action: AuditAction) {

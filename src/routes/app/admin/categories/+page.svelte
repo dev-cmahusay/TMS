@@ -5,166 +5,192 @@
 	import Button from '$lib/components/ui/Button.svelte';
 	import Card from '$lib/components/ui/Card.svelte';
 	import Field from '$lib/components/ui/Field.svelte';
-	import Icon from '$lib/components/ui/Icon.svelte';
 	import Input from '$lib/components/ui/Input.svelte';
 	import PageHeader from '$lib/components/ui/PageHeader.svelte';
+	import Select from '$lib/components/ui/Select.svelte';
 	import type { ActionData, PageData } from './$types';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 
 	let newName = $state('');
-	let editingId = $state<number | null>(null);
-	let editName = $state('');
+	let newDepartmentId = $state('');
+	let creating = $state(false);
 
 	$effect(() => {
-		if (form && 'created' in form && form.created) {
-			newName = '';
-		}
-		if (form && 'renamed' in form && form.renamed) {
-			editingId = null;
-			editName = '';
+		if (!newDepartmentId && data.selectedDepartmentId) {
+			newDepartmentId = data.selectedDepartmentId;
+		} else if (!newDepartmentId && data.departments.length > 0) {
+			newDepartmentId = data.departments[0]!.id;
 		}
 	});
-
-	function startEdit(id: number, currentName: string) {
-		editingId = id;
-		editName = currentName;
-	}
 </script>
 
 <svelte:head>
-	<title>Categories — IT Help Desk</title>
+	<title>Categories — TMS Portal</title>
 </svelte:head>
 
 <PageHeader
 	title="Categories"
-	subtitle="Categories shown on the public request form. Deactivating hides a category without affecting past tickets."
+	subtitle="Configure ticket categories for each department."
 />
 
-<div class="space-y-6">
-	<Card>
-		{#if form && 'createError' in form && form.createError}
+{#if data.departments.length === 0}
+	<Alert variant="warning">
+		Create at least one <a href="/app/admin/departments" class="font-medium underline">department</a> before adding categories.
+	</Alert>
+{:else}
+	<Card class="mb-6">
+		<h2 class="mb-4 text-base font-semibold text-text">Add category</h2>
+
+		{#if form?.createError}
 			<Alert variant="danger" class="mb-4">{form.createError}</Alert>
+		{:else if form?.created}
+			<Alert variant="success" class="mb-4">Category added.</Alert>
 		{/if}
+
 		<form
 			method="POST"
 			action="?/create"
-			class="flex flex-col gap-3 sm:flex-row sm:items-end"
-			use:enhance
+			class="grid gap-4 md:grid-cols-12"
+			use:enhance={() => {
+				creating = true;
+				return async ({ update, result }) => {
+					await update();
+					if (result.type === 'success') {
+						newName = '';
+					}
+					creating = false;
+				};
+			}}
 		>
-			<div class="flex-1">
-				<Field id="new-category-name" label="Add category" required>
+			<div class="md:col-span-4">
+				<Field id="cat-dept" label="Department" required>
+					{#snippet children(describedBy)}
+						<Select
+							id="cat-dept"
+							name="department_id"
+							required
+							bind:value={newDepartmentId}
+							aria-describedby={describedBy}
+						>
+							{#each data.departments as dept}
+								<option value={dept.id}>
+									{dept.name}{dept.is_active ? '' : ' (Archived)'}
+								</option>
+							{/each}
+						</Select>
+					{/snippet}
+				</Field>
+			</div>
+			<div class="md:col-span-6">
+				<Field id="cat-name" label="Category name" required>
 					{#snippet children(describedBy)}
 						<Input
-							id="new-category-name"
+							id="cat-name"
 							name="name"
+							placeholder="e.g. Wi-Fi / Network, Electrical, ID Replacement"
 							required
-							maxlength={50}
 							bind:value={newName}
 							aria-describedby={describedBy}
-							placeholder="e.g., Smart Board / Audio"
 						/>
 					{/snippet}
 				</Field>
 			</div>
-			<Button type="submit" variant="primary">Add category</Button>
+			<div class="flex items-end md:col-span-2">
+				<Button type="submit" variant="primary" fullWidth loading={creating}>Add</Button>
+			</div>
 		</form>
 	</Card>
 
-	{#if form && 'actionError' in form && form.actionError}
-		<Alert variant="danger">{form.actionError}</Alert>
+	<!-- Department filter pills -->
+	<div class="mb-4 flex flex-wrap gap-2">
+		<a
+			href="/app/admin/categories"
+			class="inline-flex min-h-9 items-center rounded-md border px-3 text-xs font-medium transition-colors {!data.selectedDepartmentId
+				? 'border-primary bg-primary text-primary-fg'
+				: 'border-border bg-surface text-muted hover:text-text'}"
+		>
+			All departments
+		</a>
+		{#each data.departments as dept}
+			<a
+				href="/app/admin/categories?department={dept.id}"
+				class="inline-flex min-h-9 items-center rounded-md border px-3 text-xs font-medium transition-colors {data.selectedDepartmentId === dept.id
+					? 'border-primary bg-primary text-primary-fg'
+					: 'border-border bg-surface text-muted hover:text-text'}"
+			>
+				{dept.name}
+			</a>
+		{/each}
+	</div>
+
+	{#if form?.actionError}
+		<Alert variant="danger" class="mb-4">{form.actionError}</Alert>
+	{:else if form?.renamed}
+		<Alert variant="success" class="mb-4">Category renamed.</Alert>
+	{:else if form?.toggled}
+		<Alert variant="success" class="mb-4">Category status updated.</Alert>
+	{:else if form?.removed}
+		<Alert variant="success" class="mb-4">Category permanently removed.</Alert>
 	{/if}
 
-	<Card padding="none">
-		{#if data.categories.length === 0}
-			<p class="p-6 text-sm text-muted">No categories yet.</p>
-		{:else}
-			<ul class="divide-y divide-border">
-				{#each data.categories as cat, index}
-					<li class="flex flex-wrap items-center justify-between gap-3 p-4">
-						{#if editingId === cat.id}
-							<form
-								method="POST"
-								action="?/rename"
-								class="flex flex-1 flex-wrap items-center gap-2"
-								use:enhance
-							>
+	{#if data.categories.length === 0}
+		<Card>
+			<p class="py-6 text-center text-sm text-muted">No categories in this view yet.</p>
+		</Card>
+	{:else}
+		<div class="space-y-2">
+			{#each data.categories as cat (cat.id)}
+				<Card class="p-4">
+					<div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+						<form method="POST" action="?/rename" use:enhance class="flex flex-1 flex-wrap items-center gap-2">
+							<input type="hidden" name="id" value={cat.id} />
+							<Badge variant="neutral">{cat.department_name}</Badge>
+							<div class="min-w-48 flex-1">
+								<Input
+									name="name"
+									value={cat.name}
+									required
+									aria-label="Rename {cat.name}"
+								/>
+							</div>
+							<Button type="submit" variant="secondary" size="sm">Rename</Button>
+						</form>
+
+						<div class="flex flex-wrap items-center gap-2">
+							<Badge variant={cat.is_active ? 'success' : 'neutral'}>
+								{cat.is_active ? 'Active' : 'Archived'}
+							</Badge>
+							<span class="font-mono text-xs text-muted">{cat.ticketCount} tickets</span>
+
+							<form method="POST" action="?/move" use:enhance class="inline-flex gap-1">
 								<input type="hidden" name="id" value={cat.id} />
-								<div class="min-w-48 flex-1">
-									<Input
-										name="name"
-										required
-										maxlength={50}
-										bind:value={editName}
-										aria-label="Category name"
-									/>
-								</div>
-								<Button type="submit" size="sm" variant="primary">Save</Button>
-								<Button
-									type="button"
-									size="sm"
-									variant="ghost"
-									onclick={() => (editingId = null)}
-								>
-									Cancel
+								<Button type="submit" name="direction" value="up" variant="ghost" size="sm">
+									Up
+								</Button>
+								<Button type="submit" name="direction" value="down" variant="ghost" size="sm">
+									Down
 								</Button>
 							</form>
-						{:else}
-							<div class="flex flex-wrap items-center gap-2">
-								<span class="text-sm font-medium text-text">{cat.name}</span>
-								<Badge variant={cat.is_active ? 'success' : 'neutral'}>
-									{cat.is_active ? 'Active' : 'Inactive'}
-								</Badge>
-							</div>
 
-							<div class="flex flex-wrap items-center gap-1.5">
-								<Button
-									type="button"
-									size="sm"
-									variant="ghost"
-									onclick={() => startEdit(cat.id, cat.name)}
-								>
-									Rename
+							<form method="POST" action="?/toggle" use:enhance>
+								<input type="hidden" name="id" value={cat.id} />
+								<input type="hidden" name="next_active" value={cat.is_active ? 'false' : 'true'} />
+								<Button type="submit" variant="secondary" size="sm">
+									{cat.is_active ? 'Archive' : 'Activate'}
 								</Button>
+							</form>
 
-								<form method="POST" action="?/move" use:enhance>
+							{#if cat.ticketCount === 0}
+								<form method="POST" action="?/remove" use:enhance>
 									<input type="hidden" name="id" value={cat.id} />
-									<input type="hidden" name="direction" value="up" />
-									<button
-										type="submit"
-										disabled={index === 0}
-										aria-label="Move {cat.name} up"
-										class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border bg-surface text-text hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-									>
-										<Icon name="chevron-up" size="sm" />
-									</button>
+									<Button type="submit" variant="danger" size="sm">Remove</Button>
 								</form>
-
-								<form method="POST" action="?/move" use:enhance>
-									<input type="hidden" name="id" value={cat.id} />
-									<input type="hidden" name="direction" value="down" />
-									<button
-										type="submit"
-										disabled={index === data.categories.length - 1}
-										aria-label="Move {cat.name} down"
-										class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border bg-surface text-text hover:bg-surface-subtle disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-									>
-										<Icon name="chevron-down" size="sm" />
-									</button>
-								</form>
-
-								<form method="POST" action="?/toggle" use:enhance>
-									<input type="hidden" name="id" value={cat.id} />
-									<input type="hidden" name="next_active" value={cat.is_active ? 'false' : 'true'} />
-									<Button type="submit" size="sm" variant="secondary">
-										{cat.is_active ? 'Deactivate' : 'Activate'}
-									</Button>
-								</form>
-							</div>
-						{/if}
-					</li>
-				{/each}
-			</ul>
-		{/if}
-	</Card>
-</div>
+							{/if}
+						</div>
+					</div>
+				</Card>
+			{/each}
+		</div>
+	{/if}
+{/if}

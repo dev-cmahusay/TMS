@@ -10,6 +10,7 @@ export interface TicketListFilters {
 	status: TicketFilterStatus;
 	mine: boolean;
 	assignee: string | null;
+	department: string | null;
 	page: number;
 }
 
@@ -27,8 +28,11 @@ export function parseTicketFilters(params: URLSearchParams): TicketListFilters {
 	const assignee =
 		!mine && (rawAssignee === 'unassigned' || UUID_RE.test(rawAssignee)) ? rawAssignee : null;
 
+	const rawDept = (params.get('department') ?? '').trim();
+	const department = UUID_RE.test(rawDept) ? rawDept : null;
+
 	const rawPage = Number.parseInt(params.get('page') ?? '1', 10);
 	const page = Number.isFinite(rawPage) && rawPage >= 1 ? rawPage : 1;
 
-	return { status, mine, assignee, page };
+	return { status, mine, assignee, department, page };
 }

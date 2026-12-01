@@ -1,53 +1,100 @@
-import { error, fail } from '@sveltejs/kit';
-import { categoryNameSchema } from '$lib/schemas/category';
+import { fail } from '@sveltejs/kit';
+import { categoryNameSchema, createCategorySchema } from '$lib/schemas/category';
 import { recordAuditLogs } from '$lib/server/audit';
+import { requirePermission } from '$lib/server/auth';
 import { logError } from '$lib/server/log';
 import type { Actions, PageServerLoad } from './$types';
 
-export const load: PageServerLoad = async ({ locals }) => {
-	const { data, error: loadErr } = await locals.supabase
-		.from('categories')
-		.select('id, name, is_active, sort_order')
-		.order('sort_order', { ascending: true })
-		.order('name', { ascending: true });
+export interface CategoryAdminRow {
+	id: number;
+	department_id: string;
+	department_name: string;
+	name: string;
+	is_active: boolean;
+	sort_order: number;
+	ticketCount: number;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const load: PageServerLoad = async ({ locals, url }) => {
+	await requirePermission(locals, 'admin.categories');
+
+	const rawDept = (url.searchParams.get('department') ?? '').trim();
+	const selectedDepartmentId = UUID_RE.test(rawDept) ? rawDept : null;
+
+	const [{ data: depts }, { data: cats, error: loadErr }, { data: tickets }] = await Promise.all([
+		locals.supabase
+			.from('departments')
+			.select('id, name, code, is_active')
+			.order('sort_order', { ascending: true })
+			.order('name', { ascending: true }),
+		locals.supabase
+			.from('categories')
+			.select('id, department_id, name, is_active, sort_order, departments(name)')
+			.order('sort_order', { ascending: true })
+			.order('name', { ascending: true }),
+		locals.supabase.from('tickets').select('category_id')
+	]);
 
 	if (loadErr) {
 		logError('admin.categories.load', loadErr);
-		return { categories: [] };
+		return {
+			departments: depts ?? [],
+			categories: [] as CategoryAdminRow[],
+			selectedDepartmentId
+		};
 	}
 
-	return { categories: data ?? [] };
+	const ticketCounts = new Map<number, number>();
+	for (const t of tickets ?? []) {
+		ticketCounts.set(t.category_id, (ticketCounts.get(t.category_id) ?? 0) + 1);
+	}
+
+	const allCategories: CategoryAdminRow[] = (cats ?? []).map((c) => {
+		const dept = c.departments as unknown as { name: string } | null;
+		return {
+			id: c.id,
+			department_id: c.department_id,
+			department_name: dept?.name ?? 'Unknown',
+			name: c.name,
+			is_active: c.is_active,
+			sort_order: c.sort_order,
+			ticketCount: ticketCounts.get(c.id) ?? 0
+		};
+	});
+
+	const categories = selectedDepartmentId
+		? allCategories.filter((c) => c.department_id === selectedDepartmentId)
+		: allCategories;
+
+	return {
+		departments: depts ?? [],
+		categories,
+		selectedDepartmentId
+	};
 };
-
-async function requireAdmin(locals: App.Locals) {
-	const { user } = await locals.safeGetSession();
-	if (!user) error(401, 'Sign in required.');
-	const { data: profile } = await locals.supabase
-		.from('profiles')
-		.select('id, full_name, role, is_active')
-		.eq('id', user.id)
-		.single();
-	if (!profile || !profile.is_active || profile.role !== 'admin') {
-		error(403, "You don't have access to this page.");
-	}
-	return profile;
-}
 
 export const actions: Actions = {
 	create: async ({ request, locals }) => {
-		const caller = await requireAdmin(locals);
+		const caller = await requirePermission(locals, 'admin.categories');
 		const formData = await request.formData();
-		const parsed = categoryNameSchema.safeParse({ name: String(formData.get('name') ?? '') });
+
+		const parsed = createCategorySchema.safeParse({
+			department_id: String(formData.get('department_id') ?? ''),
+			name: String(formData.get('name') ?? '')
+		});
 
 		if (!parsed.success) {
 			return fail(400, {
-				createError: parsed.error.issues[0]?.message ?? 'Enter a category name (2–50 characters).'
+				createError: parsed.error.issues[0]?.message ?? 'Check the department and category name.'
 			});
 		}
 
 		const { data: existing } = await locals.supabase
 			.from('categories')
 			.select('sort_order')
+			.eq('department_id', parsed.data.department_id)
 			.order('sort_order', { ascending: false })
 			.limit(1);
 
@@ -56,16 +103,19 @@ export const actions: Actions = {
 		const { data: inserted, error: insertErr } = await locals.supabase
 			.from('categories')
 			.insert({
+				department_id: parsed.data.department_id,
 				name: parsed.data.name,
 				sort_order: nextOrder,
 				is_active: true
 			})
-			.select('id, name')
+			.select('id, name, department_id')
 			.single();
 
 		if (insertErr) {
 			if (insertErr.code === '23505') {
-				return fail(400, { createError: 'A category with this name already exists.' });
+				return fail(400, {
+					createError: 'A category with this name already exists in that department.'
+				});
 			}
 			logError('admin.categories.create', insertErr);
 			return fail(500, { createError: 'Could not add category. Please try again.' });
@@ -81,7 +131,11 @@ export const actions: Actions = {
 					entityId: String(inserted.id),
 					entityLabel: inserted.name,
 					summary: `${caller.full_name} created category "${inserted.name}"`,
-					metadata: { category_id: inserted.id, name: inserted.name }
+					metadata: {
+						category_id: inserted.id,
+						department_id: inserted.department_id,
+						name: inserted.name
+					}
 				}
 			]);
 		}
@@ -90,7 +144,7 @@ export const actions: Actions = {
 	},
 
 	rename: async ({ request, locals }) => {
-		const caller = await requireAdmin(locals);
+		const caller = await requirePermission(locals, 'admin.categories');
 		const formData = await request.formData();
 		const id = Number.parseInt(String(formData.get('id') ?? ''), 10);
 		const parsed = categoryNameSchema.safeParse({ name: String(formData.get('name') ?? '') });
@@ -111,7 +165,9 @@ export const actions: Actions = {
 
 		if (updateErr) {
 			if (updateErr.code === '23505') {
-				return fail(400, { actionError: 'A category with this name already exists.' });
+				return fail(400, {
+					actionError: 'A category with this name already exists in that department.'
+				});
 			}
 			logError('admin.categories.rename', updateErr);
 			return fail(500, { actionError: 'Could not rename category. Please try again.' });
@@ -134,7 +190,7 @@ export const actions: Actions = {
 	},
 
 	move: async ({ request, locals }) => {
-		await requireAdmin(locals);
+		await requirePermission(locals, 'admin.categories');
 		const formData = await request.formData();
 		const id = Number.parseInt(String(formData.get('id') ?? ''), 10);
 		const direction = String(formData.get('direction') ?? '');
@@ -143,9 +199,18 @@ export const actions: Actions = {
 			return fail(400, { actionError: 'Invalid move request.' });
 		}
 
+		const { data: target } = await locals.supabase
+			.from('categories')
+			.select('id, department_id')
+			.eq('id', id)
+			.single();
+
+		if (!target) return fail(404, { actionError: 'Category not found.' });
+
 		const { data: list } = await locals.supabase
 			.from('categories')
 			.select('id, sort_order')
+			.eq('department_id', target.department_id)
 			.order('sort_order', { ascending: true })
 			.order('name', { ascending: true });
 
@@ -175,25 +240,13 @@ export const actions: Actions = {
 	},
 
 	toggle: async ({ request, locals }) => {
-		const caller = await requireAdmin(locals);
+		const caller = await requirePermission(locals, 'admin.categories');
 		const formData = await request.formData();
 		const id = Number.parseInt(String(formData.get('id') ?? ''), 10);
 		const nextActive = String(formData.get('next_active') ?? '') === 'true';
 
 		if (!Number.isFinite(id)) {
 			return fail(400, { actionError: 'Invalid category.' });
-		}
-
-		if (!nextActive) {
-			const { count } = await locals.supabase
-				.from('categories')
-				.select('id', { count: 'exact', head: true })
-				.eq('is_active', true)
-				.neq('id', id);
-
-			if ((count ?? 0) < 1) {
-				return fail(400, { actionError: 'Keep at least one active category.' });
-			}
 		}
 
 		const { data: toggled, error: updateErr } = await locals.supabase
@@ -203,29 +256,69 @@ export const actions: Actions = {
 			.select('id, name')
 			.single();
 
-		if (updateErr) {
-			if (updateErr.message.includes('Keep at least one active category')) {
-				return fail(400, { actionError: 'Keep at least one active category.' });
-			}
-			logError('admin.categories.toggle', updateErr);
+		if (updateErr || !toggled) {
+			logError('admin.categories.toggle', updateErr ?? 'Missing category');
 			return fail(500, { actionError: 'Could not update category. Please try again.' });
 		}
 
-		if (toggled) {
-			await recordAuditLogs(locals.supabase, [
-				{
-					actorId: caller.id,
-					actorName: caller.full_name,
-					action: 'category.updated',
-					entityType: 'category',
-					entityId: String(toggled.id),
-					entityLabel: toggled.name,
-					summary: `${caller.full_name} ${nextActive ? 'activated' : 'deactivated'} category "${toggled.name}"`,
-					metadata: { category_id: toggled.id, is_active: nextActive }
-				}
-			]);
-		}
+		await recordAuditLogs(locals.supabase, [
+			{
+				actorId: caller.id,
+				actorName: caller.full_name,
+				action: 'category.updated',
+				entityType: 'category',
+				entityId: String(toggled.id),
+				entityLabel: toggled.name,
+				summary: `${caller.full_name} ${nextActive ? 'activated' : 'archived'} category "${toggled.name}"`,
+				metadata: { category_id: toggled.id, is_active: nextActive }
+			}
+		]);
 
 		return { toggled: true };
+	},
+
+	remove: async ({ request, locals }) => {
+		const caller = await requirePermission(locals, 'admin.categories');
+		const formData = await request.formData();
+		const id = Number.parseInt(String(formData.get('id') ?? ''), 10);
+
+		if (!Number.isFinite(id)) {
+			return fail(400, { actionError: 'Invalid category.' });
+		}
+
+		const { data: cat } = await locals.supabase
+			.from('categories')
+			.select('id, name')
+			.eq('id', id)
+			.single();
+
+		if (!cat) return fail(404, { actionError: 'Category not found.' });
+
+		const { error: deleteErr } = await locals.supabase.from('categories').delete().eq('id', id);
+
+		if (deleteErr) {
+			if (deleteErr.code === '23503') {
+				return fail(400, {
+					actionError: `"${cat.name}" is used by existing tickets. Archive it instead to hide it from new tickets.`
+				});
+			}
+			logError('admin.categories.delete', deleteErr);
+			return fail(500, { actionError: 'Could not remove category.' });
+		}
+
+		await recordAuditLogs(locals.supabase, [
+			{
+				actorId: caller.id,
+				actorName: caller.full_name,
+				action: 'category.deleted',
+				entityType: 'category',
+				entityId: String(cat.id),
+				entityLabel: cat.name,
+				summary: `${caller.full_name} permanently removed category "${cat.name}"`,
+				metadata: { category_id: cat.id, name: cat.name }
+			}
+		]);
+
+		return { removed: true };
 	}
 };

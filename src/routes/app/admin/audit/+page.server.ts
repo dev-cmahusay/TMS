@@ -1,21 +1,41 @@
 import type { AuditAction, AuditEntityType } from '$lib/database.types';
+import { requirePermission } from '$lib/server/auth';
 import { logError } from '$lib/server/log';
 import type { PageServerLoad } from './$types';
 
-export type AuditFilter = 'all' | 'assignments' | 'tickets' | 'team' | 'categories';
+export type AuditFilter =
+	| 'all'
+	| 'tickets'
+	| 'assignments'
+	| 'departments'
+	| 'categories'
+	| 'roles'
+	| 'users';
 
 const FILTER_ACTIONS: Record<Exclude<AuditFilter, 'all'>, AuditAction[]> = {
 	assignments: ['ticket.assigned', 'ticket.reassigned', 'ticket.unassigned'],
 	tickets: [
+		'ticket.created',
 		'ticket.assigned',
 		'ticket.reassigned',
 		'ticket.unassigned',
 		'ticket.status_changed',
 		'ticket.priority_changed',
+		'ticket.transferred',
 		'ticket.reopened'
 	],
-	team: ['staff.created', 'staff.updated'],
-	categories: ['category.created', 'category.updated']
+	departments: ['department.created', 'department.updated', 'department.deleted'],
+	categories: ['category.created', 'category.updated', 'category.deleted'],
+	roles: ['role.created', 'role.updated', 'role.deleted'],
+	users: [
+		'staff.created',
+		'staff.updated',
+		'user.created',
+		'user.updated',
+		'user.activated',
+		'directory.imported',
+		'directory.deleted'
+	]
 };
 
 export interface AuditLogRow {
@@ -29,15 +49,21 @@ export interface AuditLogRow {
 	created_at: string;
 }
 
+const VALID_FILTERS = new Set<AuditFilter>([
+	'all',
+	'tickets',
+	'assignments',
+	'departments',
+	'categories',
+	'roles',
+	'users'
+]);
+
 export const load: PageServerLoad = async ({ locals, url }) => {
-	const rawFilter = url.searchParams.get('filter') ?? 'all';
-	const filter: AuditFilter =
-		rawFilter === 'assignments' ||
-		rawFilter === 'tickets' ||
-		rawFilter === 'team' ||
-		rawFilter === 'categories'
-			? rawFilter
-			: 'all';
+	await requirePermission(locals, 'admin.audit');
+
+	const rawFilter = (url.searchParams.get('filter') ?? 'all') as AuditFilter;
+	const filter: AuditFilter = VALID_FILTERS.has(rawFilter) ? rawFilter : 'all';
 
 	const q = (url.searchParams.get('q') ?? '').trim().slice(0, 100);
 

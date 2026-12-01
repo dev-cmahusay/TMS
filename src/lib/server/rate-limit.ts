@@ -16,16 +16,16 @@ function parsePositiveInt(raw: string | undefined, fallback: number): number {
 	return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-export async function checkPublicRateLimits(
+export async function checkActivationRateLimits(
 	ip: string,
-	email: string
+	externalId: string
 ): Promise<{ allowed: boolean }> {
 	const ipLimit = parsePositiveInt(env.RATE_LIMIT_IP_PER_HOUR, 20);
-	const emailLimit = parsePositiveInt(env.RATE_LIMIT_EMAIL_PER_HOUR, 5);
+	const idLimit = parsePositiveInt(env.RATE_LIMIT_ID_PER_HOUR, 5);
 
-	const [ipHash, emailHash] = await Promise.all([
-		sha256Hex(`ip:${ip}`),
-		sha256Hex(`email:${email.trim().toLowerCase()}`)
+	const [ipHash, idHash] = await Promise.all([
+		sha256Hex(`activate-ip:${ip}`),
+		sha256Hex(`activate-id:${externalId.trim().toLowerCase()}`)
 	]);
 
 	const admin = getSupabaseAdmin();
@@ -43,15 +43,15 @@ export async function checkPublicRateLimits(
 		return { allowed: false };
 	}
 
-	const emailCheck = await admin.rpc('check_rate_limit', {
-		p_key: emailHash,
-		p_limit: emailLimit
+	const idCheck = await admin.rpc('check_rate_limit', {
+		p_key: idHash,
+		p_limit: idLimit
 	});
 
-	if (emailCheck.error) {
-		logError('rate-limit.email', emailCheck.error);
-		throw emailCheck.error;
+	if (idCheck.error) {
+		logError('rate-limit.id', idCheck.error);
+		throw idCheck.error;
 	}
 
-	return { allowed: emailCheck.data === true };
+	return { allowed: idCheck.data === true };
 }

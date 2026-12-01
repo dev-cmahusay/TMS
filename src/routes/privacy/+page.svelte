@@ -4,56 +4,55 @@
 	import PageHeader from '$lib/components/ui/PageHeader.svelte';
 </script>
 
-<PublicShell title="Privacy notice — IT Help Desk">
+<PublicShell title="Privacy notice — Ticket Management System">
 	<Card>
 		<PageHeader
 			title="Privacy notice"
-			subtitle="How your support request data is handled (Data Privacy Act of 2012, RA 10173)"
-			backHref="/"
-			backLabel="Back to request form"
+			subtitle="How your account and ticket information is handled (Data Privacy Act of 2012, RA 10173)"
+			backHref="/login"
+			backLabel="Back to sign in"
 		/>
 
 		<div class="space-y-5 text-sm leading-relaxed text-text">
 			<section class="space-y-1.5">
-				<h2 class="text-base font-semibold">Who this form is for</h2>
+				<h2 class="text-base font-semibold">Who this system is for</h2>
 				<p class="text-muted">
-					This help desk is intended for school staff (teachers and office personnel). Students
-					should report technical issues through their adviser or subject teacher.
+					This ticket management portal is restricted to authorized members of the organization with
+					verified accounts.
 				</p>
 			</section>
 
 			<section class="space-y-1.5">
 				<h2 class="text-base font-semibold">What information we collect</h2>
 				<p class="text-muted">
-					We collect your name, email address, optional phone number, problem category, description,
-					and any photos you attach. To prevent spam, we also store a one-way cryptographic hash of
-					your network address and email for up to 24 hours for rate limiting.
+					We store your name, optional ID number, login identifier, assigned role/departments,
+					tickets you submit, in-app messages, and any images you attach. During account activation,
+					we also store one-way cryptographic hashes for short-term rate limiting.
 				</p>
 			</section>
 
 			<section class="space-y-1.5">
-				<h2 class="text-base font-semibold">Why we collect it &amp; who can see it</h2>
+				<h2 class="text-base font-semibold">Who can see your tickets</h2>
 				<p class="text-muted">
-					Your information is used solely to track, investigate, and resolve your technical support
-					request and to send you email updates. Only authorized school IT staff and administrators
-					can view tickets and attachments.
+					Tickets are visible only to you, authorized staff in the receiving department, and system
+					administrators with oversight permissions. Internal department notes are never shared with
+					requesters. All ticket communication stays inside the portal.
 				</p>
 			</section>
 
 			<section class="space-y-1.5">
 				<h2 class="text-base font-semibold">Where data is stored</h2>
 				<p class="text-muted">
-					Ticket records and private photo attachments are stored securely in Supabase (Singapore
-					region) with row-level access controls. Notification emails are delivered via Resend.
+					Records and private photo attachments are stored securely in Supabase (Singapore region)
+					with database-level Row-Level Security (RLS) access controls.
 				</p>
 			</section>
 
 			<section class="space-y-1.5">
 				<h2 class="text-base font-semibold">Retention &amp; contact</h2>
 				<p class="text-muted">
-					Records are retained for IT operations and reporting in accordance with school policy. To
-					request correction or removal of your information, reply to any ticket email or contact
-					the school IT office directly.
+					Records are retained in accordance with organization policy. To request corrections to
+					your profile or account access, contact your system administrator.
 				</p>
 			</section>
 		</div>

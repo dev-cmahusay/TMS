@@ -8,3 +8,8 @@ export const categoryNameSchema = z.object({
 			message: 'Enter a category name (2–50 characters).'
 		})
 });
+
+export const createCategorySchema = z.object({
+	department_id: z.string().uuid('Choose a department.'),
+	name: categoryNameSchema.shape.name
+});

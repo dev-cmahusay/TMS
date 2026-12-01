@@ -3,7 +3,7 @@
 	import ThemeToggle from '$lib/components/ui/ThemeToggle.svelte';
 
 	let {
-		title = 'IT Help Desk',
+		title = 'Ticket Management System',
 		showStaffLink = true,
 		narrow = false,
 		children
@@ -33,7 +33,7 @@
 				href="/"
 				class="inline-flex min-h-11 items-center text-base font-semibold text-text hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring rounded-sm"
 			>
-				IT Help Desk
+				Ticket Management System
 			</a>
 			<ThemeToggle />
 		</div>
@@ -60,7 +60,7 @@
 					href="/login"
 					class="inline-flex min-h-11 items-center hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring rounded-sm"
 				>
-					Staff sign in
+					Sign in
 				</a>
 			{/if}
 		</div>

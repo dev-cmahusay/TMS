@@ -6,6 +6,6 @@
 	let { data, children }: { data: LayoutData; children: Snippet } = $props();
 </script>
 
-<AppShell profile={data.profile}>
+<AppShell profile={data.profile} unreadCount={data.unreadCount}>
 	{@render children()}
 </AppShell>

@@ -1,4 +1,4 @@
-<script lang="ts">
+<script module lang="ts">
 	export type IconName =
 		| 'sun'
 		| 'moon'
@@ -14,6 +14,9 @@
 		| 'external-link'
 		| 'x'
 		| 'logout';
+</script>
+
+<script lang="ts">
 
 	let {
 		name,

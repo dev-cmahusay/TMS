@@ -1,8 +1,8 @@
-import { getStatusLabel, type TicketStatus, type UserRole } from '$lib/ui/status';
+import { getStatusLabel, type TicketStatus } from '$lib/ui/status';
 
 export interface CanAssignTargetInput {
 	actorId: string;
-	actorRole: UserRole;
+	canAssign: boolean;
 	currentAssigneeId: string | null;
 	targetAssigneeId: string | null;
 }
@@ -10,19 +10,25 @@ export interface CanAssignTargetInput {
 export type CanAssignTargetResult = { ok: true } | { ok: false; error: string };
 
 /**
- * Only administrators can reassign or unassign an already-assigned ticket,
- * or assign tickets to other staff members.
- * Agents keep the assignee read-only (can only auto-claim an unassigned ticket by working on it).
+ * Only users with the `tickets.assign` permission can reassign or unassign
+ * an already-assigned ticket, or assign tickets to other staff members.
+ * Handlers without `tickets.assign` can only claim unassigned tickets for themselves.
  */
 export function canAssignTarget(input: CanAssignTargetInput): CanAssignTargetResult {
-	const { actorId, actorRole, currentAssigneeId, targetAssigneeId } = input;
+	const { actorId, canAssign, currentAssigneeId, targetAssigneeId } = input;
 
-	if (actorRole === 'agent') {
+	if (!canAssign) {
 		if (currentAssigneeId !== null && targetAssigneeId !== currentAssigneeId) {
-			return { ok: false, error: 'Only administrators can reassign or unassign a ticket.' };
+			return {
+				ok: false,
+				error: 'You do not have permission to reassign or unassign a ticket.'
+			};
 		}
 		if (currentAssigneeId === null && targetAssigneeId !== null && targetAssigneeId !== actorId) {
-			return { ok: false, error: 'Only administrators can assign tickets to other staff.' };
+			return {
+				ok: false,
+				error: 'You can only claim unassigned tickets for yourself.'
+			};
 		}
 	}
 
@@ -30,10 +36,10 @@ export function canAssignTarget(input: CanAssignTargetInput): CanAssignTargetRes
 }
 
 export const ALLOWED_TRANSITIONS: Record<TicketStatus, readonly TicketStatus[]> = {
-	new: ['assigned', 'in_progress', 'waiting_on_customer', 'resolved'],
-	assigned: ['new', 'in_progress', 'waiting_on_customer', 'resolved'],
-	in_progress: ['new', 'assigned', 'waiting_on_customer', 'resolved'],
-	waiting_on_customer: ['new', 'in_progress', 'resolved'],
+	new: ['assigned', 'in_progress', 'waiting_on_requester', 'resolved'],
+	assigned: ['new', 'in_progress', 'waiting_on_requester', 'resolved'],
+	in_progress: ['new', 'assigned', 'waiting_on_requester', 'resolved'],
+	waiting_on_requester: ['new', 'in_progress', 'resolved'],
 	resolved: ['in_progress']
 };
 
@@ -67,7 +73,7 @@ export type ResolveUpdateResult =
 	  };
 
 /**
- * Enforces UC-06 and UC-07 rules while preserving DB invariant:
+ * Enforces workflow rules while preserving DB invariant:
  * (status === 'new') === (assignee_id === null)
  */
 export function resolveTicketUpdate(input: ResolveUpdateInput): ResolveUpdateResult {
@@ -83,7 +89,7 @@ export function resolveTicketUpdate(input: ResolveUpdateInput): ResolveUpdateRes
 	let status = requestedStatus;
 	let assigneeId = requestedAssigneeId;
 
-	// Assignee cannot change while resolved (UC-06)
+	// Assignee cannot change while resolved
 	if (currentStatus === 'resolved' && status === 'resolved' && assigneeId !== currentAssigneeId) {
 		return { ok: false, error: 'Reopen the ticket to change the assignee.' };
 	}
@@ -115,11 +121,11 @@ export function resolveTicketUpdate(input: ResolveUpdateInput): ResolveUpdateRes
 		};
 	}
 
-	// Moving into waiting_on_customer requires a customer reply in the same action (UC-07)
-	if (status === 'waiting_on_customer' && currentStatus !== 'waiting_on_customer' && !replyBody.trim()) {
+	// Moving into waiting_on_requester requires a reply in the same action
+	if (status === 'waiting_on_requester' && currentStatus !== 'waiting_on_requester' && !replyBody.trim()) {
 		return {
 			ok: false,
-			error: 'Add a reply telling the customer what you need.'
+			error: 'Add a reply telling the requester what you need.'
 		};
 	}
 

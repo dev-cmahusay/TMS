@@ -1,8 +1,10 @@
+import type { AccountStatus } from '$lib/database.types';
+
 export const TICKET_STATUSES = [
 	'new',
 	'assigned',
 	'in_progress',
-	'waiting_on_customer',
+	'waiting_on_requester',
 	'resolved'
 ] as const;
 
@@ -11,8 +13,6 @@ export type TicketStatus = (typeof TICKET_STATUSES)[number];
 export const TICKET_PRIORITIES = ['low', 'normal', 'high', 'urgent'] as const;
 
 export type TicketPriority = (typeof TICKET_PRIORITIES)[number];
-
-export type UserRole = 'agent' | 'admin';
 
 export interface BadgeStyle {
 	label: string;
@@ -32,8 +32,8 @@ export const STATUS_BADGE_MAP: Record<TicketStatus, BadgeStyle> = {
 		label: 'In progress',
 		classes: 'bg-badge-progress-bg text-badge-progress-fg ring-1 ring-inset ring-primary/30'
 	},
-	waiting_on_customer: {
-		label: 'Waiting on customer',
+	waiting_on_requester: {
+		label: 'Waiting on requester',
 		classes: 'bg-badge-waiting-bg text-badge-waiting-fg'
 	},
 	resolved: {
@@ -59,6 +59,15 @@ export const PRIORITY_BADGE_MAP: Record<TicketPriority, BadgeStyle> = {
 		label: 'Urgent',
 		classes: 'bg-badge-urgent-bg text-badge-urgent-fg'
 	}
+};
+
+export const ACCOUNT_STATUS_BADGE_MAP: Record<
+	AccountStatus,
+	{ label: string; variant: 'success' | 'warning' | 'danger' }
+> = {
+	active: { label: 'Active', variant: 'success' },
+	pending: { label: 'Pending', variant: 'warning' },
+	disabled: { label: 'Disabled', variant: 'danger' }
 };
 
 export function getStatusLabel(status: TicketStatus): string {
