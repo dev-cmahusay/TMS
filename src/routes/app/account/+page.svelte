@@ -80,7 +80,7 @@
 			use:enhance={() => {
 				saving = true;
 				return async ({ update, result }) => {
-					await update();
+					await update({ reset: false });
 					if (result.type === 'success') {
 						newPassword = '';
 						confirmPassword = '';

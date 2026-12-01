@@ -11,6 +11,8 @@
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 
+	let busyTicketId = $state<string | null>(null);
+
 	function eligibleHandlers(departmentId: string) {
 		return data.staffWorkloads.filter(
 			(s) => s.canViewAll || s.departmentIds.includes(departmentId)
@@ -70,6 +72,7 @@
 			<div class="divide-y divide-border">
 				{#each data.unassigned as t (t.id)}
 					{@const options = eligibleHandlers(t.department_id)}
+					{@const isAssigning = busyTicketId === t.id}
 					<div class="flex flex-col gap-3 py-3 md:flex-row md:items-center md:justify-between">
 						<div class="min-w-0 flex-1">
 							<div class="flex flex-wrap items-center gap-2">
@@ -88,7 +91,18 @@
 							</p>
 						</div>
 
-						<form method="POST" action="?/assign" use:enhance class="flex items-center gap-2">
+						<form
+							method="POST"
+							action="?/assign"
+							use:enhance={() => {
+								busyTicketId = t.id;
+								return async ({ update }) => {
+									await update({ reset: false });
+									busyTicketId = null;
+								};
+							}}
+							class="flex items-center gap-2"
+						>
 							<input type="hidden" name="ticket_id" value={t.id} />
 							<input type="hidden" name="expected_updated_at" value={t.updated_at} />
 							<Select name="assignee_id" required aria-label="Assign {t.ref}">
@@ -97,7 +111,9 @@
 									<option value={h.id}>{h.full_name} ({h.openCount} open)</option>
 								{/each}
 							</Select>
-							<Button type="submit" variant="primary" size="sm">Assign</Button>
+							<Button type="submit" variant="primary" size="sm" loading={isAssigning}>
+								{isAssigning ? 'Assigning…' : 'Assign'}
+							</Button>
 						</form>
 					</div>
 				{/each}

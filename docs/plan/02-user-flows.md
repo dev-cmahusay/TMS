@@ -1,126 +1,83 @@
 # 02 — User Flows and Screens
 
-Use case IDs refer to [01-use-cases.md](01-use-cases.md). Visual design comes from `design-system/tms/` and is not specified here.
+Use case IDs refer to [01-use-cases.md](01-use-cases.md). Visual design comes from `design-system/tms/` and [07-frontend-design.md](07-frontend-design.md).
 
-## Flow 1 — Public request (UC-01, UC-02)
-
-```mermaid
-flowchart TD
-    A["Customer opens / (request form)"] --> B{"Active categories exist?"}
-    B -- No --> B1["Show: form temporarily unavailable"]
-    B -- Yes --> C["Fill name, email, phone, category, description, consent"]
-    C --> D{"Images selected?"}
-    D -- Yes --> E{"Type JPEG/PNG/WebP and count <= 3?"}
-    E -- No --> E1["Field error: type or count message"] --> D
-    E -- Yes --> F{"Original <= 25 MB?"}
-    F -- No --> F1["Error: image too large"] --> D
-    F -- Yes --> G["Resize in browser: 1600 px, JPEG 0.85"]
-    G --> H{"Resize OK and result <= 5 MB?"}
-    H -- No --> H1["Error: could not prepare / must be 5 MB or smaller"] --> D
-    H -- Yes --> I
-    D -- No --> I["Client validation with shared schema"]
-    I -- Invalid --> I1["Inline field errors"] --> C
-    I -- Valid --> J["Submit: action create"]
-    J --> K{"Turnstile valid?"}
-    K -- No --> K1["Error: could not verify you are human; reset widget"] --> C
-    K -- Yes --> L{"Rate limit OK? 20/IP/h and 5/email/h"}
-    L -- No --> L1["Error: too many requests from your network"]
-    L -- Yes --> M{"Server validation OK?"}
-    M -- No --> M1["Field errors, values kept"] --> C
-    M -- Yes --> N["Insert ticket + system message"]
-    N -- DB error --> N1["Error: something went wrong; log to Sentry"]
-    N --> O["Send confirmation email"]
-    O -- Fails --> O1["email_status = failed; log to Sentry"] --> P
-    O -- OK --> P["Return ref, ticketId, signed upload URLs"]
-    P --> Q{"Any images?"}
-    Q -- No --> S["Success screen with ref and masked email"]
-    Q -- Yes --> R["Upload each image to its signed URL"]
-    R --> R2["Action finalize: verify size + magic bytes, record attachments"]
-    R2 --> R3{"All images recorded?"}
-    R3 -- Yes --> S
-    R3 -- No --> S2["Success screen + Alert: N image(s) could not be uploaded"]
-```
-
-Edge notes:
-
-- **Double click:** submit button disabled while the action runs; a reused Turnstile token fails verification server-side.
-- **Finalize window:** only accepted within 30 minutes of ticket creation and only for paths under `tickets/<ticketId>/`.
-- **Shared school IP:** the IP limit is 20/hour because the whole school may share one public IP; Turnstile is the main bot defense.
-
-## Flow 2 — Agent handling a ticket (UC-03 to UC-09)
+## Flow 1 — Account Activation & Sign-In (UC-01, UC-02)
 
 ```mermaid
 flowchart TD
-    A["Agent opens /app/..."] --> B{"Signed in and profile active?"}
-    B -- No session --> B1["Redirect /login?next=path"] --> B2{"Credentials OK?"}
-    B2 -- No --> B3["Error: incorrect email or password"] --> B1
-    B2 -- Inactive --> B4["Sign out; error: account disabled"]
-    B2 -- Yes --> C
-    B -- Yes --> C["Dashboard /app"]
-    C --> D["Tickets /app/tickets?status=open"]
-    D --> E["Ticket detail /app/tickets/TK-000123"]
-    E --> F{"Action"}
-    F -- "Assign / status / priority" --> G{"Transition allowed?"}
-    G -- No --> G1["Error: you can't move a ticket from X to Y"] --> E
-    G -- Yes --> G2{"Target is waiting_on_customer and no reply?"}
-    G2 -- Yes --> G3["Error: add a reply telling the customer what you need"] --> E
-    G2 -- No --> H{"updated_at unchanged since load?"}
-    H -- No --> H1["Error: changed by someone else. Reload."] --> E
-    H -- Yes --> I["Save; auto-assign current agent if needed"]
-    I --> I2{"New status resolved?"}
-    I2 -- Yes --> N["Notification flow: resolved email"]
-    I2 -- No --> E
-    F -- "Internal note" --> J["Insert note, is_internal = true, no email"] --> E
-    F -- "Reply to customer" --> K["Insert reply, is_internal = false"] --> N2["Notification flow: reply email"]
-    F -- "Reopen (resolved)" --> L["resolved -> in_progress, clear resolved_at"] --> E
+    A["User visits / or /app/... signed out"] --> B["Redirect to /login"]
+    B --> C{"Has active account?"}
+    C -- No --> D["Opens /activate"]
+    D --> E["Enters ID number + Activation Code + optional Email + Password + Consent"]
+    E --> F{"Turnstile (if enabled) & Rate limit OK?"}
+    F -- No --> F1["Show error (400 / 429)"] --> D
+    F -- Yes --> G{"Unclaimed directory match & SHA-256 code hash OK?"}
+    G -- No --> G1["Generic error: invalid ID/code or already activated"] --> D
+    G -- Yes --> H["Create Auth user + profile + default role/dept; mark claimed; sign in"] --> J
+    C -- Yes --> I["Enters Email or ID number + Password"]
+    I --> I1{"Credentials OK & profile active?"}
+    I1 -- No --> I2["Show error"] --> B
+    I1 -- Yes --> J{"must_change_password?"}
+    J -- Yes --> K["Redirect /app/account?force_password=1"]
+    J -- No --> L{"Has dashboard.view?"}
+    L -- Yes --> M["Dashboard /app"]
+    L -- No --> N["My Tickets /app/my-tickets"]
 ```
 
-Edge notes:
-
-- **Two agents edit the same ticket:** ticket field updates use an `updated_at` check (optimistic concurrency). Notes and replies are append-only, so both succeed and appear in order.
-- **Inactive assignee:** existing tickets keep the assignee, shown as "Name (inactive)"; the assignee dropdown lists active staff only.
-
-## Flow 3 — Notification (UC-02, UC-10, UC-14)
+## Flow 2 — Multi-Department Ticket Submission (UC-03)
 
 ```mermaid
 flowchart TD
-    A["Trigger: ticket created / reply sent / status set to resolved"] --> B["Insert non-internal message with email_status = pending"]
-    B --> C{"EMAIL_MODE"}
-    C -- log --> C1["Log email to server console; email_status = sent"]
-    C -- fail --> C2["email_status = failed (test mode)"]
-    C -- live --> D["POST to Resend API, 5 s timeout"]
-    D -- "2xx" --> E["email_status = sent"]
-    D -- "Error or timeout" --> F["email_status = failed; Sentry event without body"]
-    F --> G["Thread shows: Email not sent - copy the reply and email the customer"]
-    E --> H["Customer receives email; Reply-To = IT inbox"]
-    H --> I{"Customer replies?"}
-    I -- No --> Z["Done"]
-    I -- Yes --> J["Reply lands in SUPPORT_INBOX_EMAIL, outside the system"]
-    J --> K{"Ticket resolved?"}
-    K -- No --> K1["Agent adds internal note with the relevant content"]
-    K -- Yes --> K2["Agent clicks Reopen, then adds internal note"]
+    A["Signed-in user opens /app/tickets/new"] --> B["Select active Department"]
+    B --> C["Category dropdown filters to Department's active categories"]
+    C --> D["Enter Subject, Description, optional 0-3 images"]
+    D --> E["Browser validates with createTicketSchema & resizes images (1600 px)"]
+    E --> F["POST ?/create (authenticated session + RLS)"]
+    F --> G["Insert ticket + system message + audit log + notify dept members"]
+    G --> H{"Declared images?"}
+    H -- Yes --> I["PUT resized images to signed URLs -> POST ?/finalize (magic-byte verify)"]
+    I --> J["Navigate to /app/tickets/[ref]"]
+    H -- No --> J
 ```
 
-Edge notes:
+## Flow 3 — In-App Two-Way Ticket Handling & Transfer (UC-04, UC-05, UC-06)
 
-- **Customer replies to a resolved ticket:** handled outside the app (D1). The agent reopens manually. Nothing is automated.
-- **No automatic retries** (keeps within Resend Free: 100 emails/day, 3,000/month).
+```mermaid
+flowchart TD
+    A["Viewer opens /app/tickets/[ref]"] --> B["Auto-mark unread notifications for this ticket as read"]
+    B --> C{"Viewer role on THIS ticket's department?"}
+    C -- "Requester only" --> D["View details, attachments, public messages (NO internal notes)"]
+    D --> D1{"Action"}
+    D1 -- "Post reply" --> D2["Insert is_internal = false; if waiting_on_requester -> auto in_progress; notify assignee/dept"]
+    D1 -- "Reopen (if resolved)" --> D3["resolved -> in_progress; system message + audit + notify dept"]
+    C -- "Department handler" --> E["View details, attachments, all messages + internal notes, controls, audit history"]
+    E --> E1{"Action"}
+    E1 -- "Update status/priority/assignee" --> E2["Optimistic lock check -> save -> audit -> notify requester/assignee"]
+    E1 -- "Internal note" --> E3["Insert is_internal = true (hidden from requester via RLS)"]
+    E1 -- "Reply to requester" --> E4["Insert is_internal = false + notify requester in-app"]
+    E1 -- "Transfer department" --> E5["Move to target dept + category, reset assignee=null & status=new, notify target dept & requester"]
+```
 
-## Screen list
+## Screen List
 
-| Screen | Route | Purpose | Who | Links to |
-| --- | --- | --- | --- | --- |
-| Request form | `/` | Submit a ticket with images; shows success state with ref after submit | Anyone | Privacy notice |
-| Privacy notice | `/privacy` | What data is collected, why, who sees it, retention, contact (Data Privacy Act of 2012) | Anyone | Request form |
-| Sign in | `/login` | Staff email + password sign-in | Staff | `/app` (after sign in) |
-| Dashboard | `/app` | Open count, avg resolution (30 days), per-agent counts | Agent, Admin | Ticket list (each status count links to `/app/tickets?status=…`) |
-| Ticket list | `/app/tickets` | List, filter by status, Mine toggle, pagination | Agent, Admin | Ticket detail |
-| Ticket detail | `/app/tickets/[ref]` | Fields, attachments, thread, assign/status/priority, note/reply composer, reopen | Agent, Admin | Ticket list (back), mailto customer |
-| Categories | `/app/admin/categories` | Add, rename, reorder, activate/deactivate | Admin | Dashboard |
-| Team | `/app/admin/team` | Edit name, role, active; instructions to add users in Supabase | Admin | Dashboard |
-| Not found | (error page) | 404 "Page not found." / "Ticket not found." | Anyone | `/` or `/app` |
-| Forbidden | (error page) | 403 "You don't have access to this page." | Staff | `/app` |
-| Health | `/health` | Plain `ok` for UptimeRobot (no UI) | Monitor | — |
-
-AppShell navigation (staff): Dashboard, Tickets; Admin only: Categories, Team; user name + **Sign out**.
-PublicShell: school name / "IT Help Desk" header, form or privacy content, footer link to Privacy notice.
+| Screen | Route | Purpose | Required Access |
+| --- | --- | --- | --- |
+| Root redirect | `/` | Redirects to `/app` (signed in) or `/login` (signed out) | Public |
+| Sign in | `/login` | Sign in via Email or Unique ID + Password | Public |
+| Activate account | `/activate` | Verify ID + one-time Activation Code and set own password | Public |
+| Privacy notice | `/privacy` | Data Privacy Act (RA 10173) notice | Public |
+| Health check | `/health` | Lightweight DB ping (`rpc('health_check')`) | Public |
+| Account | `/app/account` | View profile, role, assigned departments; change password | Any active user |
+| New ticket | `/app/tickets/new` | Cascading Department → Category form + up to 3 images | `tickets.create` |
+| My tickets | `/app/my-tickets` | Tickets submitted by current user (status & dept filters) | Any active user |
+| Notifications | `/app/notifications` | In-app notification inbox + mark read / mark all read | Any active user |
+| Ticket detail | `/app/tickets/[ref]` | Adaptive requester/handler view, two-way thread, transfer | Ticket requester or dept staff |
+| Dashboard | `/app` | Department-scoped open stats, 30d avg resolution, dept/handler breakdown | `dashboard.view` (else redirects to `/app/my-tickets`) |
+| Department queue | `/app/tickets` | Department-scoped ticket list with dept/status/mine filters | `tickets.view_department` or `tickets.view_all` |
+| Workload | `/app/workload` | Unassigned queue + handler capacity assignment board | `tickets.assign` |
+| Admin: Departments | `/app/admin/departments` | Add, edit, reorder, archive/activate, remove unused departments | `admin.departments` |
+| Admin: Categories | `/app/admin/categories` | Per-department category manager (add, rename, reorder, archive/remove) | `admin.categories` |
+| Admin: Roles | `/app/admin/roles` | Custom role + atomic permission matrix editor, default role selector | `admin.roles` |
+| Admin: Users & Directory | `/app/admin/users` | Manage users/roles/departments, password reset, CSV activation directory | `admin.users` |
+| Admin: Audit log | `/app/admin/audit` | Searchable immutable activity log across all entities | `admin.audit` |

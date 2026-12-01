@@ -1,144 +1,112 @@
 # 03 — System Flow
 
-## Components and trust boundaries
+## Components and Trust Boundaries
 
 | Zone | What runs there | Trust |
 | --- | --- | --- |
-| **Browser** | SvelteKit pages, client validation, image resize, Turnstile widget, direct upload to signed URLs | **Untrusted.** Everything it sends is re-validated. |
-| **Cloudflare Worker** (SvelteKit server: `+page.server.ts`, `hooks.server.ts`, `$lib/server/*`) | Form actions, loaders, Turnstile verify, rate limiting, Supabase calls, email sending | **Trusted.** Holds secrets (`SUPABASE_SERVICE_ROLE_KEY`, `TURNSTILE_SECRET_KEY`, `RESEND_API_KEY`). |
-| **Supabase** (Postgres, Auth, Storage — Singapore) | Data, RLS, constraints, triggers, private bucket | **Trusted, last line of defense.** RLS + CHECK constraints + triggers enforce rules even if app code is wrong. Service role bypasses RLS, so it is used only in specific server actions. |
-| **External services** | Cloudflare Turnstile siteverify, Resend API, Sentry | Trusted for their single job; failures handled. |
+| **Browser** | SvelteKit pages, Zod client UX validation, canvas image resize, direct upload to signed URLs, optional Turnstile widget on `/activate` | **Untrusted.** Every submission is re-validated on the server. |
+| **Cloudflare Worker** (`+page.server.ts`, `hooks.server.ts`, `$lib/server/*`) | Form actions, loaders, permission checks, rate limiting, activation verification, signed upload URLs, magic-byte checks, in-app notification fan-out | **Trusted.** Holds `SUPABASE_SERVICE_ROLE_KEY` and optional `TURNSTILE_SECRET_KEY`. |
+| **Supabase** (Postgres, Auth, Storage — Singapore) | Schema, permission-based RLS, composite FKs, triggers, private storage bucket | **Trusted, last line of defense.** RLS + triggers enforce isolation (including hiding internal notes and cross-department privacy) even if app code errs. |
+| **External services** | Optional Cloudflare Turnstile (on `/activate`), Sentry | Trusted for single purpose; non-critical failures degrade gracefully. |
 
 Two Supabase clients on the server:
 
-- `locals.supabase` — per-request client with the user's session cookies (anon key + user JWT). Used for **all staff reads and writes** so RLS applies.
-- `supabaseAdmin` in `src/lib/server/supabase-admin.ts` — service role. Used **only** for: anonymous ticket creation, rate-limit RPC, issuing signed upload URLs, finalize verification, attachment inserts, system messages, and `email_status` updates.
+- `locals.supabase` — per-request client with user session cookies (`anon` key + user JWT). Used for **all authenticated user reads and writes** so RLS applies.
+- `getSupabaseAdmin()` in `src/lib/server/supabase-admin.ts` — `service_role`. Used **strictly** for:
+  - Resolving Unique ID → Auth email during `/login`
+  - `/activate` roster verification, rate limiting (`check_rate_limit`), and Auth user creation
+  - Admin user creation & password resets in `/app/admin/users`
+  - Issuing signed upload URLs and finalizing/verifying image attachments
+  - Inserting system messages (`author_id = null`) and `notifications` rows
+  - Loading eligible active department handlers for assignment dropdowns
 
-## Where validation happens
+## Where Validation & Enforcement Happen
 
 | Check | Browser | Worker | Database / Storage |
 | --- | --- | --- | --- |
-| Field rules (lengths, email, phone) | Shared Zod schema (UX only) | **Same schema, authoritative** | CHECK constraints (backstop) |
-| Category is active | Select options | Lookup active category | FK to `categories` |
-| Human check | Turnstile widget | **siteverify** (token, secret, remote IP) | — |
-| Rate limit | — | **RPC `check_rate_limit`** | Table + function |
-| Image type / size | Accept list, resize, size check | **Finalize: HEAD size + first 16 bytes magic check** | Bucket `allowed_mime_types` + `file_size_limit` 5 MB |
-| Max 3 images | UI | Count in finalize | Trigger `enforce_max_attachments` |
-| Status transitions | Only offers allowed targets | **Shared `ALLOWED_TRANSITIONS` map** | Trigger `tickets_before_update` |
-| Status/assignee invariant | — | Auto-assign logic | CHECK `(status = 'new') = (assignee_id IS NULL)` |
-| Concurrency | Hidden `expected_updated_at` | `UPDATE … WHERE updated_at = $expected` | — |
-| Role (admin pages) | Nav hides links | `+layout.server.ts` returns 403 | RLS `is_admin()` |
-| Output escaping | Svelte escapes by default; no `{@html}` | Email templates escape user text | — |
-| CSRF | — | SvelteKit built-in origin check on form actions | — |
+| Input schemas (tickets, users, depts, roles, categories) | Shared Zod schemas (UX) | **Same Zod schemas (authoritative)** | CHECK constraints & unique indexes |
+| Department ↔ Category match | Cascading dropdown | Explicit active + dept check | Composite FK `tickets_dept_category_fkey (department_id, category_id)` |
+| Role / Permission guards | `AppShell` hides links | `requirePermission()` / `canHandleDepartment()` | RLS `has_permission()`, `my_department_ids()`, triggers |
+| Internal note secrecy | Hidden in requester view | — | **RLS `ticket_messages_select` (`is_internal = false` for requesters)** |
+| Cross-department privacy | Separate My Tickets vs Queue | Per-ticket department check | **RLS `is_ticket_staff()` checks ticket's `department_id`** |
+| Status transitions & assign/transfer rules | Filtered dropdown options | `resolveTicketUpdate()`, `canAssignTarget()` | Trigger `tickets_before_update` |
+| Optimistic concurrency | Hidden `expected_updated_at` | `UPDATE ... WHERE updated_at = $expected` | `updated_at` refreshed on update |
+| Image upload integrity | Accept list, resize, 5 MB check | **Finalize: download + magic-byte check** | Bucket MIME/size limit + `enforce_max_attachments` trigger |
+| Account activation brute-force | Optional Turnstile | `checkActivationRateLimits` + SHA-256 code hash | `rate_limits` RPC + unique claimed constraint |
+| Output escaping | Svelte default escaping (no `{@html}`) | Plain text storage | — |
 
-## Sequence 1 — Ticket creation
+## Sequence 1 — Account Activation (`/activate`)
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor C as Customer browser
-    participant W as SvelteKit action create (Worker)
-    participant T as Turnstile siteverify
+    actor U as User browser
+    participant W as SvelteKit /activate (Worker)
     participant DB as Supabase Postgres (service role)
-    participant ST as Supabase Storage
-    participant R as Resend API
+    participant A as Supabase Auth Admin
 
-    C->>W: POST form fields + turnstile token + image count/types
-    W->>T: verify(token, secret, CF-Connecting-IP)
-    T-->>W: success true/false
-    alt Turnstile failed
-        W-->>C: 400 "We couldn't verify you're human..."
+    U->>W: POST external_id, claim_code, optional email, password, consent
+    W->>DB: rpc check_rate_limit(ip) & check_rate_limit(external_id)
+    W->>W: Validate activateAccountSchema & compute sha256("claim:" + normalizedCode)
+    W->>DB: SELECT from account_directory WHERE ilike(external_id)
+    alt Missing, already claimed, or hash mismatch
+        W-->>U: 400 generic invalid/already-activated error
     end
-    W->>DB: rpc check_rate_limit(sha256 ip, 20, 3600) and (sha256 email, 5, 3600)
-    DB-->>W: allowed true/false
-    alt Limit exceeded
-        W-->>C: 429 "Too many requests from your network..."
-    end
-    W->>W: Validate with shared schema (authoritative)
-    W->>DB: insert tickets (status new, priority normal) returning id, ref
-    W->>DB: insert ticket_messages (author null, "Request received.", email_status pending)
-    loop each declared image (max 3)
-        W->>ST: createSignedUploadUrl(tickets/{id}/{uuid}.{ext})
-        ST-->>W: signed URL + token
-    end
-    W->>R: send confirmation (5 s timeout)
-    R-->>W: 2xx or error
-    W->>DB: update message email_status sent/failed
-    W-->>C: 200 { ref, ticketId, uploads[] }
+    W->>A: createUser(email or synthesized id.<slug>@users.tms.local, password, email_confirm=true)
+    W->>DB: upsert profiles + optional user_departments + mark account_directory claimed + audit_logs
+    W->>A: signInWithPassword -> set session cookies
+    W-->>U: 303 Redirect /app
 ```
 
-## Sequence 2 — Image upload with signed URLs
+## Sequence 2 — Ticket Creation & Department Notification (`/app/tickets/new`)
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor C as Customer browser
-    participant ST as Supabase Storage (private bucket)
-    participant W as SvelteKit action finalize (Worker)
-    participant DB as Supabase Postgres (service role)
-
-    Note over C: Images already resized in browser (1600 px, JPEG 0.85, <= 5 MB)
-    loop each image
-        C->>ST: PUT file to signed upload URL
-        ST-->>C: 200, or 4xx (size/mime rejected by bucket)
-    end
-    C->>W: POST ticketId + list of uploaded paths
-    W->>DB: select ticket created_at, attachment count
-    alt Older than 30 min or count would exceed 3 or path not under tickets/{ticketId}/
-        W-->>C: 400 partial-upload message
-    end
-    loop each path
-        W->>ST: HEAD object (size, content-type)
-        W->>ST: GET bytes 0-15 (Range)
-        W->>W: Check magic bytes JPEG/PNG/WebP and size <= 5,242,880
-        alt Invalid
-            W->>ST: delete object
-        else Valid
-            W->>DB: insert ticket_attachments(path, mime_type, size_bytes)
-        end
-    end
-    W-->>C: 200 { recorded: n, failed: m }
-```
-
-Assumption: Supabase Storage honours the HTTP `Range` header on authenticated downloads. Fallback if not: download the whole object (≤ 5 MB; network I/O, not CPU) and read the first 16 bytes.
-
-## Sequence 3 — Agent update with notification
-
-```mermaid
-sequenceDiagram
-    autonumber
-    actor A as Agent browser
-    participant W as SvelteKit action update / message (Worker)
+    actor U as Requester browser
+    participant W as SvelteKit action ?/create
     participant DB as Supabase Postgres (user session, RLS)
     participant DBA as Supabase Postgres (service role)
-    participant R as Resend API
+    participant ST as Supabase Storage
 
-    A->>W: POST status, priority, assignee, expected_updated_at, optional reply text
-    W->>W: Validate schema + ALLOWED_TRANSITIONS + waiting needs reply
-    W->>DB: UPDATE tickets SET ... WHERE id = $id AND updated_at = $expected RETURNING *
-    alt 0 rows
-        W-->>A: 409 "This ticket was changed by someone else. Reload..."
+    U->>W: POST department_id, category_id, subject, description, declared_uploads
+    W->>W: requirePermission('tickets.create') & validate createTicketSchema
+    W->>DB: Verify active department & matching active category
+    W->>DB: INSERT tickets (requester_id=auth.uid(), status='new') RETURNING id, ref
+    W->>DBA: INSERT system message ("Ticket created and routed to <Dept>")
+    W->>DB: INSERT audit_logs ('ticket.created')
+    W->>DBA: INSERT notifications for active members of department
+    opt Images declared (1-3)
+        W->>ST: createSignedUploadUrl(tickets/{id}/{uuid}.{ext})
     end
-    Note over DB: Trigger checks transition, sets resolved_at, updated_at
-    opt Reply text present, or new status = resolved
-        W->>DB: insert ticket_messages (is_internal false, author = agent, email_status pending)
-        W->>R: send email (5 s timeout)
-        R-->>W: 2xx or error
-        W->>DBA: update email_status sent/failed
+    W-->>U: { created: true, ref, ticketId, uploads[] }
+    opt Images uploaded
+        U->>ST: PUT resized blobs to signed upload URLs
+        U->>W: POST ?/finalize (ticket_id, paths[])
+        W->>DBA: Verify ownership, 30-min window, magic bytes -> INSERT ticket_attachments
     end
-    W-->>A: 200, page reloads data via loader
+    U->>U: Navigate to /app/tickets/[ref]
 ```
 
-Note: the two writes (ticket update + message insert) are not in one transaction because supabase-js has no client transactions. Order is update first, then message. If the message insert fails after the update succeeded, the agent sees "Status saved, but the reply was not saved. Please send it again." (Assumption: acceptable for MVP; alternative is a single Postgres RPC — see 06.)
+## Sequence 3 — In-App Two-Way Communication (`/app/tickets/[ref]`)
 
-## Cloudflare Workers limits and how the design fits
+```mermaid
+sequenceDiagram
+    autonumber
+    actor H as Department Handler
+    actor R as Requester
+    participant W as SvelteKit /app/tickets/[ref]
+    participant DB as Supabase Postgres (user session, RLS)
+    participant DBA as Supabase Postgres (service role)
 
-| Limit (Free plan) | Design response |
-| --- | --- |
-| **10 ms CPU per request** | All heavy work is network I/O (Turnstile, Supabase, Resend, Storage), which counts as wall time, not CPU. No image processing on the server: resize happens in the browser. Magic-byte check reads 16 bytes. No PDF, no zip, no crypto beyond one SHA-256 of IP/email (Web Crypto, microseconds). |
-| **No local disk** | Nothing written to the filesystem. Files go browser → Storage directly; data in Postgres; logs to Sentry/console. |
-| **No Node-only APIs** | Use Web APIs only: `fetch`, `crypto.subtle`, `Request/Response`. supabase-js and Zod run on Workers. Resend called with `fetch` (no SDK needed). |
-| **Request body size** | Images never pass through the Worker, so the form POST is a few KB. |
-| **Subrequests (50 per request on Free)** | Create action ≈ 10 subrequests (1 Turnstile + 2 rate-limit + 2 inserts + up to 3 signed URLs + 1 email + 1 status update). Finalize ≈ 10 (1 select + 3 × (HEAD + GET + insert/delete)). |
-| **Worker script size (3 MB compressed on Free)** | Keep dependencies minimal; check `wrangler deploy --dry-run` size in Slice 12 after adding Sentry. |
-| **100,000 requests/day** | A school help desk uses a tiny fraction; UptimeRobot every 5 min = 288/day. |
+    H->>W: POST ?/update (status=waiting_on_requester, reply_body)
+    W->>DB: UPDATE tickets WHERE id=$id AND updated_at=$expected
+    W->>DB: INSERT ticket_messages (is_internal=false)
+    W->>DBA: INSERT notification for requester_id
+    R->>W: GET /app/tickets/[ref]
+    W->>DB: Mark unread notifications for this ticket read; SELECT ticket + non-internal messages
+    R->>W: POST ?/reply (body)
+    W->>DB: INSERT ticket_messages (is_internal=false)
+    W->>DB: UPDATE tickets SET status='in_progress' (auto-resume from waiting_on_requester)
+    W->>DBA: INSERT notification for assignee (or department members)
+```

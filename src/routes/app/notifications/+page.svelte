@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import type { SubmitFunction } from '@sveltejs/kit';
 	import Badge from '$lib/components/ui/Badge.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
 	import Card from '$lib/components/ui/Card.svelte';
@@ -8,6 +9,18 @@
 	import type { PageData } from './$types';
 
 	let { data }: { data: PageData } = $props();
+
+	let busyKey = $state<string | null>(null);
+
+	function withBusy(key: string): SubmitFunction {
+		return () => {
+			busyKey = key;
+			return async ({ update }) => {
+				await update({ reset: false });
+				busyKey = null;
+			};
+		};
+	}
 
 	const hasUnread = $derived(data.notifications.some((n) => !n.is_read));
 </script>
@@ -22,8 +35,10 @@
 >
 	{#snippet actions()}
 		{#if hasUnread}
-			<form method="POST" action="?/markAllRead" use:enhance>
-				<Button type="submit" variant="secondary" size="sm">Mark all as read</Button>
+			<form method="POST" action="?/markAllRead" use:enhance={withBusy('all')}>
+				<Button type="submit" variant="secondary" size="sm" loading={busyKey === 'all'}>
+					{busyKey === 'all' ? 'Marking…' : 'Mark all as read'}
+				</Button>
 			</form>
 		{/if}
 	{/snippet}
@@ -35,6 +50,7 @@
 	{:else}
 		<div class="divide-y divide-border">
 			{#each data.notifications as n (n.id)}
+				{@const isMarking = busyKey === `read:${n.id}`}
 				<div
 					class="flex flex-wrap items-start justify-between gap-3 px-4 py-3.5 {n.is_read
 						? ''
@@ -69,9 +85,11 @@
 							</Button>
 						{/if}
 						{#if !n.is_read}
-							<form method="POST" action="?/markRead" use:enhance>
+							<form method="POST" action="?/markRead" use:enhance={withBusy(`read:${n.id}`)}>
 								<input type="hidden" name="id" value={n.id} />
-								<Button type="submit" variant="ghost" size="sm">Mark read</Button>
+								<Button type="submit" variant="ghost" size="sm" loading={isMarking}>
+									Mark read
+								</Button>
 							</form>
 						{/if}
 					</div>

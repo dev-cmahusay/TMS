@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import type { SubmitFunction } from '@sveltejs/kit';
 	import Alert from '$lib/components/ui/Alert.svelte';
 	import Badge from '$lib/components/ui/Badge.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
@@ -19,6 +20,17 @@
 	let creatingUser = $state(false);
 	let importingCsv = $state(false);
 	let addingDir = $state(false);
+	let busyKey = $state<string | null>(null);
+
+	function withBusy(key: string, resetOnSuccess = false): SubmitFunction {
+		return () => {
+			busyKey = key;
+			return async ({ update, result }) => {
+				await update({ reset: resetOnSuccess && result.type === 'success' });
+				busyKey = null;
+			};
+		};
+	}
 
 	let defaultRoleId = $derived(
 		data.roles.find((r) => r.is_default && r.is_active)?.id ?? data.roles[0]?.id ?? ''
@@ -93,8 +105,8 @@
 			class="space-y-4"
 			use:enhance={() => {
 				creatingUser = true;
-				return async ({ update }) => {
-					await update();
+				return async ({ update, result }) => {
+					await update({ reset: result.type === 'success' });
 					creatingUser = false;
 				};
 			}}
@@ -182,7 +194,9 @@
 					/>
 					<span>Require user to change password on first sign-in</span>
 				</label>
-				<Button type="submit" variant="primary" loading={creatingUser}>Create account</Button>
+				<Button type="submit" variant="primary" loading={creatingUser}>
+					{creatingUser ? 'Creating…' : 'Create account'}
+				</Button>
 			</div>
 		</form>
 	</Card>
@@ -201,6 +215,8 @@
 		{#each data.users as u (u.id)}
 			{@const isSelf = u.id === data.currentUserId}
 			{@const statusMeta = ACCOUNT_STATUS_BADGE_MAP[u.status]}
+			{@const isSavingUser = busyKey === `save:${u.id}`}
+			{@const isResettingPw = busyKey === `resetpw:${u.id}`}
 			<Card>
 				<div class="mb-3 flex flex-wrap items-center justify-between gap-2">
 					<div class="flex flex-wrap items-center gap-2">
@@ -218,7 +234,12 @@
 					</div>
 				</div>
 
-				<form method="POST" action="?/updateUser" use:enhance class="space-y-3">
+				<form
+					method="POST"
+					action="?/updateUser"
+					use:enhance={withBusy(`save:${u.id}`)}
+					class="space-y-3"
+				>
 					<input type="hidden" name="id" value={u.id} />
 					<div class="grid gap-3 md:grid-cols-12">
 						<div class="md:col-span-3">
@@ -272,7 +293,9 @@
 					{/if}
 
 					<div class="flex flex-wrap items-center justify-between gap-2">
-						<Button type="submit" variant="secondary" size="sm">Save changes</Button>
+						<Button type="submit" variant="secondary" size="sm" loading={isSavingUser}>
+							{isSavingUser ? 'Saving…' : 'Save changes'}
+						</Button>
 					</div>
 				</form>
 
@@ -280,7 +303,7 @@
 					<form
 						method="POST"
 						action="?/resetPassword"
-						use:enhance
+						use:enhance={withBusy(`resetpw:${u.id}`, true)}
 						class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-3"
 					>
 						<input type="hidden" name="id" value={u.id} />
@@ -292,7 +315,9 @@
 							aria-label="Temporary password for {u.full_name}"
 							class="max-w-xs"
 						/>
-						<Button type="submit" variant="ghost" size="sm">Reset password</Button>
+						<Button type="submit" variant="ghost" size="sm" loading={isResettingPw}>
+							{isResettingPw ? 'Resetting…' : 'Reset password'}
+						</Button>
 					</form>
 				{/if}
 			</Card>
@@ -346,8 +371,8 @@
 				class="space-y-3"
 				use:enhance={() => {
 					addingDir = true;
-					return async ({ update }) => {
-						await update();
+					return async ({ update, result }) => {
+						await update({ reset: result.type === 'success' });
 						addingDir = false;
 					};
 				}}
@@ -396,7 +421,9 @@
 						{/snippet}
 					</Field>
 				</div>
-				<Button type="submit" variant="primary" loading={addingDir}>Generate activation code</Button>
+				<Button type="submit" variant="primary" loading={addingDir}>
+					{addingDir ? 'Generating…' : 'Generate activation code'}
+				</Button>
 			</form>
 		</Card>
 
@@ -408,8 +435,8 @@
 				class="space-y-3"
 				use:enhance={() => {
 					importingCsv = true;
-					return async ({ update }) => {
-						await update();
+					return async ({ update, result }) => {
+						await update({ reset: result.type === 'success' });
 						importingCsv = false;
 					};
 				}}
@@ -453,12 +480,14 @@
 						{/snippet}
 					</Field>
 				</div>
-				<Button type="submit" variant="primary" loading={importingCsv}>Import &amp; generate codes</Button>
+				<Button type="submit" variant="primary" loading={importingCsv}>
+					{importingCsv ? 'Importing…' : 'Import & generate codes'}
+				</Button>
 			</form>
 		</Card>
 	</div>
 
-	<Card class="p-0">
+	<Card padding="none">
 		{#if data.directory.length === 0}
 			<p class="p-6 text-center text-sm text-muted">
 				No activation directory entries yet. Add or import IDs above so users can activate at <code>/activate</code>.
@@ -466,6 +495,8 @@
 		{:else}
 			<div class="divide-y divide-border">
 				{#each data.directory as entry (entry.id)}
+					{@const isRegen = busyKey === `regen:${entry.id}`}
+					{@const isRemovingDir = busyKey === `rmdir:${entry.id}`}
 					<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
 						<div>
 							<p class="font-medium text-text">
@@ -486,14 +517,26 @@
 								{entry.claimed_by ? 'Activated' : 'Unclaimed'}
 							</Badge>
 							{#if !entry.claimed_by}
-								<form method="POST" action="?/regenerateCode" use:enhance>
+								<form
+									method="POST"
+									action="?/regenerateCode"
+									use:enhance={withBusy(`regen:${entry.id}`)}
+								>
 									<input type="hidden" name="id" value={entry.id} />
-									<Button type="submit" variant="secondary" size="sm">New code</Button>
+									<Button type="submit" variant="secondary" size="sm" loading={isRegen}>
+										New code
+									</Button>
 								</form>
 							{/if}
-							<form method="POST" action="?/removeDirectoryEntry" use:enhance>
+							<form
+								method="POST"
+								action="?/removeDirectoryEntry"
+								use:enhance={withBusy(`rmdir:${entry.id}`)}
+							>
 								<input type="hidden" name="id" value={entry.id} />
-								<Button type="submit" variant="ghost" size="sm">Remove</Button>
+								<Button type="submit" variant="ghost" size="sm" loading={isRemovingDir}>
+									Remove
+								</Button>
 							</form>
 						</div>
 					</div>

@@ -1,7 +1,9 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { enhance } from '$app/forms';
 	import { page } from '$app/state';
 	import Badge from '$lib/components/ui/Badge.svelte';
+	import Button from '$lib/components/ui/Button.svelte';
 	import Icon from '$lib/components/ui/Icon.svelte';
 	import ThemeToggle from '$lib/components/ui/ThemeToggle.svelte';
 	import { canAccessQueue, hasPermission, type Permission } from '$lib/permissions';
@@ -26,6 +28,7 @@
 	} = $props();
 
 	const pathname = $derived(page.url.pathname);
+	let signingOut = $state(false);
 
 	interface NavItem {
 		href: string;
@@ -118,15 +121,29 @@
 				>
 					Account
 				</a>
-				<form method="POST" action="/logout">
-					<button
+				<form
+					method="POST"
+					action="/logout"
+					use:enhance={() => {
+						signingOut = true;
+						return async ({ update }) => {
+							await update();
+							signingOut = false;
+						};
+					}}
+				>
+					<Button
 						type="submit"
+						variant="secondary"
 						aria-label="Sign out"
 						title="Sign out"
-						class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-md border border-border bg-surface text-text hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+						loading={signingOut}
+						class="min-w-11 px-0"
 					>
-						<Icon name="logout" size="sm" />
-					</button>
+						{#if !signingOut}
+							<Icon name="logout" size="sm" />
+						{/if}
+					</Button>
 				</form>
 			</div>
 		</div>
@@ -240,14 +257,23 @@
 				</a>
 				<ThemeToggle />
 			</div>
-			<form method="POST" action="/logout">
-				<button
-					type="submit"
-					class="flex min-h-11 w-full items-center justify-center gap-2 rounded-md border border-border-strong bg-surface px-3 text-sm font-medium text-text hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-				>
-					<Icon name="logout" size="sm" />
-					Sign out
-				</button>
+			<form
+				method="POST"
+				action="/logout"
+				use:enhance={() => {
+					signingOut = true;
+					return async ({ update }) => {
+						await update();
+						signingOut = false;
+					};
+				}}
+			>
+				<Button type="submit" variant="secondary" fullWidth loading={signingOut}>
+					{#if !signingOut}
+						<Icon name="logout" size="sm" />
+					{/if}
+					{signingOut ? 'Signing out…' : 'Sign out'}
+				</Button>
 			</form>
 		</div>
 	</aside>

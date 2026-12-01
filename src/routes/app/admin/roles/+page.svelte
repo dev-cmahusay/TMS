@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import type { SubmitFunction } from '@sveltejs/kit';
 	import Alert from '$lib/components/ui/Alert.svelte';
 	import Badge from '$lib/components/ui/Badge.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
@@ -15,6 +16,17 @@
 	let newName = $state('');
 	let newDescription = $state('');
 	let creating = $state(false);
+	let busyKey = $state<string | null>(null);
+
+	function withBusy(key: string): SubmitFunction {
+		return () => {
+			busyKey = key;
+			return async ({ update }) => {
+				await update({ reset: false });
+				busyKey = null;
+			};
+		};
+	}
 </script>
 
 <svelte:head>
@@ -42,7 +54,7 @@
 		use:enhance={() => {
 			creating = true;
 			return async ({ update, result }) => {
-				await update();
+				await update({ reset: result.type === 'success' });
 				if (result.type === 'success') {
 					newName = '';
 					newDescription = '';
@@ -106,7 +118,9 @@
 			</div>
 		</fieldset>
 
-		<Button type="submit" variant="primary" loading={creating}>Create role</Button>
+		<Button type="submit" variant="primary" loading={creating}>
+			{creating ? 'Creating…' : 'Create role'}
+		</Button>
 	</form>
 </Card>
 
@@ -122,6 +136,10 @@
 
 <div class="space-y-4">
 	{#each data.roles as role (role.id)}
+		{@const isSaving = busyKey === `save:${role.id}`}
+		{@const isSettingDefault = busyKey === `default:${role.id}`}
+		{@const isToggling = busyKey === `toggle:${role.id}`}
+		{@const isRemoving = busyKey === `remove:${role.id}`}
 		<Card>
 			<div class="mb-4 flex flex-wrap items-center justify-between gap-2">
 				<div class="flex flex-wrap items-center gap-2">
@@ -137,30 +155,43 @@
 
 				<div class="flex flex-wrap items-center gap-2">
 					{#if !role.is_default && role.is_active}
-						<form method="POST" action="?/setDefault" use:enhance>
+						<form
+							method="POST"
+							action="?/setDefault"
+							use:enhance={withBusy(`default:${role.id}`)}
+						>
 							<input type="hidden" name="id" value={role.id} />
-							<Button type="submit" variant="secondary" size="sm">Set as default</Button>
+							<Button type="submit" variant="secondary" size="sm" loading={isSettingDefault}>
+								Set as default
+							</Button>
 						</form>
 					{/if}
 					{#if !role.is_default}
-						<form method="POST" action="?/toggle" use:enhance>
+						<form method="POST" action="?/toggle" use:enhance={withBusy(`toggle:${role.id}`)}>
 							<input type="hidden" name="id" value={role.id} />
 							<input type="hidden" name="next_active" value={role.is_active ? 'false' : 'true'} />
-							<Button type="submit" variant="secondary" size="sm">
+							<Button type="submit" variant="secondary" size="sm" loading={isToggling}>
 								{role.is_active ? 'Archive' : 'Activate'}
 							</Button>
 						</form>
 					{/if}
 					{#if role.userCount === 0 && !role.is_default}
-						<form method="POST" action="?/remove" use:enhance>
+						<form method="POST" action="?/remove" use:enhance={withBusy(`remove:${role.id}`)}>
 							<input type="hidden" name="id" value={role.id} />
-							<Button type="submit" variant="danger" size="sm">Remove</Button>
+							<Button type="submit" variant="danger" size="sm" loading={isRemoving}>
+								Remove
+							</Button>
 						</form>
 					{/if}
 				</div>
 			</div>
 
-			<form method="POST" action="?/update" use:enhance class="space-y-4">
+			<form
+				method="POST"
+				action="?/update"
+				use:enhance={withBusy(`save:${role.id}`)}
+				class="space-y-4"
+			>
 				<input type="hidden" name="id" value={role.id} />
 				<div class="grid gap-3 md:grid-cols-2">
 					<div>
@@ -202,7 +233,9 @@
 					{/each}
 				</div>
 
-				<Button type="submit" variant="secondary" size="sm">Save role changes</Button>
+				<Button type="submit" variant="secondary" size="sm" loading={isSaving}>
+					{isSaving ? 'Saving…' : 'Save role changes'}
+				</Button>
 			</form>
 		</Card>
 	{/each}

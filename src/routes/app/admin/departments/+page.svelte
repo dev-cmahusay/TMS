@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import type { SubmitFunction } from '@sveltejs/kit';
 	import Alert from '$lib/components/ui/Alert.svelte';
 	import Badge from '$lib/components/ui/Badge.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
@@ -15,6 +16,17 @@
 	let newCode = $state('');
 	let newDescription = $state('');
 	let creating = $state(false);
+	let busyKey = $state<string | null>(null);
+
+	function withBusy(key: string): SubmitFunction {
+		return () => {
+			busyKey = key;
+			return async ({ update }) => {
+				await update({ reset: false });
+				busyKey = null;
+			};
+		};
+	}
 </script>
 
 <svelte:head>
@@ -42,7 +54,7 @@
 		use:enhance={() => {
 			creating = true;
 			return async ({ update, result }) => {
-				await update();
+				await update({ reset: false });
 				if (result.type === 'success') {
 					newName = '';
 					newCode = '';
@@ -95,7 +107,9 @@
 			</Field>
 		</div>
 		<div class="flex items-end md:col-span-2">
-			<Button type="submit" variant="primary" fullWidth loading={creating}>Add</Button>
+			<Button type="submit" variant="primary" fullWidth loading={creating}>
+				{creating ? 'Adding…' : 'Add'}
+			</Button>
 		</div>
 	</form>
 </Card>
@@ -120,9 +134,18 @@
 	{:else}
 		{#each data.departments as dept, idx (dept.id)}
 			{@const canDelete = dept.ticketCount === 0 && dept.categoryCount === 0 && dept.memberCount === 0}
+			{@const isSaving = busyKey === `save:${dept.id}`}
+			{@const isMoving = busyKey === `move:${dept.id}`}
+			{@const isToggling = busyKey === `toggle:${dept.id}`}
+			{@const isRemoving = busyKey === `remove:${dept.id}`}
 			<Card>
 				<div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-					<form method="POST" action="?/update" use:enhance class="grid flex-1 gap-3 sm:grid-cols-12">
+					<form
+						method="POST"
+						action="?/update"
+						use:enhance={withBusy(`save:${dept.id}`)}
+						class="grid flex-1 gap-3 sm:grid-cols-12"
+					>
 						<input type="hidden" name="id" value={dept.id} />
 						<div class="sm:col-span-4">
 							<label for="d-name-{dept.id}" class="mb-1 block text-xs font-medium text-muted">
@@ -148,7 +171,9 @@
 							/>
 						</div>
 						<div class="flex items-end sm:col-span-2">
-							<Button type="submit" variant="secondary" fullWidth>Save</Button>
+							<Button type="submit" variant="secondary" fullWidth loading={isSaving}>
+								{isSaving ? 'Saving…' : 'Save'}
+							</Button>
 						</div>
 					</form>
 
@@ -157,7 +182,12 @@
 							{dept.is_active ? 'Active' : 'Archived'}
 						</Badge>
 
-						<form method="POST" action="?/move" use:enhance class="inline-flex gap-1">
+						<form
+							method="POST"
+							action="?/move"
+							use:enhance={withBusy(`move:${dept.id}`)}
+							class="inline-flex gap-1"
+						>
 							<input type="hidden" name="id" value={dept.id} />
 							<Button
 								type="submit"
@@ -165,7 +195,7 @@
 								value="up"
 								variant="ghost"
 								size="sm"
-								disabled={idx === 0}
+								disabled={idx === 0 || isMoving}
 								aria-label="Move {dept.name} up"
 							>
 								Up
@@ -176,25 +206,27 @@
 								value="down"
 								variant="ghost"
 								size="sm"
-								disabled={idx === data.departments.length - 1}
+								disabled={idx === data.departments.length - 1 || isMoving}
 								aria-label="Move {dept.name} down"
 							>
 								Down
 							</Button>
 						</form>
 
-						<form method="POST" action="?/toggle" use:enhance>
+						<form method="POST" action="?/toggle" use:enhance={withBusy(`toggle:${dept.id}`)}>
 							<input type="hidden" name="id" value={dept.id} />
 							<input type="hidden" name="next_active" value={dept.is_active ? 'false' : 'true'} />
-							<Button type="submit" variant="secondary" size="sm">
+							<Button type="submit" variant="secondary" size="sm" loading={isToggling}>
 								{dept.is_active ? 'Archive' : 'Activate'}
 							</Button>
 						</form>
 
 						{#if canDelete}
-							<form method="POST" action="?/remove" use:enhance>
+							<form method="POST" action="?/remove" use:enhance={withBusy(`remove:${dept.id}`)}>
 								<input type="hidden" name="id" value={dept.id} />
-								<Button type="submit" variant="danger" size="sm">Remove</Button>
+								<Button type="submit" variant="danger" size="sm" loading={isRemoving}>
+									Remove
+								</Button>
 							</form>
 						{/if}
 					</div>

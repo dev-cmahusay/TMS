@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
+	import type { SubmitFunction } from '@sveltejs/kit';
 	import Alert from '$lib/components/ui/Alert.svelte';
 	import Badge from '$lib/components/ui/Badge.svelte';
 	import Button from '$lib/components/ui/Button.svelte';
@@ -15,6 +16,17 @@
 	let newName = $state('');
 	let newDepartmentId = $state('');
 	let creating = $state(false);
+	let busyKey = $state<string | null>(null);
+
+	function withBusy(key: string): SubmitFunction {
+		return () => {
+			busyKey = key;
+			return async ({ update }) => {
+				await update({ reset: false });
+				busyKey = null;
+			};
+		};
+	}
 
 	$effect(() => {
 		if (!newDepartmentId && data.selectedDepartmentId) {
@@ -55,7 +67,7 @@
 			use:enhance={() => {
 				creating = true;
 				return async ({ update, result }) => {
-					await update();
+					await update({ reset: false });
 					if (result.type === 'success') {
 						newName = '';
 					}
@@ -97,7 +109,9 @@
 				</Field>
 			</div>
 			<div class="flex items-end md:col-span-2">
-				<Button type="submit" variant="primary" fullWidth loading={creating}>Add</Button>
+				<Button type="submit" variant="primary" fullWidth loading={creating}>
+					{creating ? 'Adding…' : 'Add'}
+				</Button>
 			</div>
 		</form>
 	</Card>
@@ -141,9 +155,18 @@
 	{:else}
 		<div class="space-y-2">
 			{#each data.categories as cat (cat.id)}
+				{@const isRenaming = busyKey === `rename:${cat.id}`}
+				{@const isMoving = busyKey === `move:${cat.id}`}
+				{@const isToggling = busyKey === `toggle:${cat.id}`}
+				{@const isRemoving = busyKey === `remove:${cat.id}`}
 				<Card class="p-4">
 					<div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-						<form method="POST" action="?/rename" use:enhance class="flex flex-1 flex-wrap items-center gap-2">
+						<form
+							method="POST"
+							action="?/rename"
+							use:enhance={withBusy(`rename:${cat.id}`)}
+							class="flex flex-1 flex-wrap items-center gap-2"
+						>
 							<input type="hidden" name="id" value={cat.id} />
 							<Badge variant="neutral">{cat.department_name}</Badge>
 							<div class="min-w-48 flex-1">
@@ -154,7 +177,9 @@
 									aria-label="Rename {cat.name}"
 								/>
 							</div>
-							<Button type="submit" variant="secondary" size="sm">Rename</Button>
+							<Button type="submit" variant="secondary" size="sm" loading={isRenaming}>
+								{isRenaming ? 'Saving…' : 'Rename'}
+							</Button>
 						</form>
 
 						<div class="flex flex-wrap items-center gap-2">
@@ -163,28 +188,49 @@
 							</Badge>
 							<span class="font-mono text-xs text-muted">{cat.ticketCount} tickets</span>
 
-							<form method="POST" action="?/move" use:enhance class="inline-flex gap-1">
+							<form
+								method="POST"
+								action="?/move"
+								use:enhance={withBusy(`move:${cat.id}`)}
+								class="inline-flex gap-1"
+							>
 								<input type="hidden" name="id" value={cat.id} />
-								<Button type="submit" name="direction" value="up" variant="ghost" size="sm">
+								<Button
+									type="submit"
+									name="direction"
+									value="up"
+									variant="ghost"
+									size="sm"
+									disabled={isMoving}
+								>
 									Up
 								</Button>
-								<Button type="submit" name="direction" value="down" variant="ghost" size="sm">
+								<Button
+									type="submit"
+									name="direction"
+									value="down"
+									variant="ghost"
+									size="sm"
+									disabled={isMoving}
+								>
 									Down
 								</Button>
 							</form>
 
-							<form method="POST" action="?/toggle" use:enhance>
+							<form method="POST" action="?/toggle" use:enhance={withBusy(`toggle:${cat.id}`)}>
 								<input type="hidden" name="id" value={cat.id} />
 								<input type="hidden" name="next_active" value={cat.is_active ? 'false' : 'true'} />
-								<Button type="submit" variant="secondary" size="sm">
+								<Button type="submit" variant="secondary" size="sm" loading={isToggling}>
 									{cat.is_active ? 'Archive' : 'Activate'}
 								</Button>
 							</form>
 
 							{#if cat.ticketCount === 0}
-								<form method="POST" action="?/remove" use:enhance>
+								<form method="POST" action="?/remove" use:enhance={withBusy(`remove:${cat.id}`)}>
 									<input type="hidden" name="id" value={cat.id} />
-									<Button type="submit" variant="danger" size="sm">Remove</Button>
+									<Button type="submit" variant="danger" size="sm" loading={isRemoving}>
+										Remove
+									</Button>
 								</form>
 							{/if}
 						</div>

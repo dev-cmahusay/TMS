@@ -28,6 +28,7 @@
 	let replyForWaiting = $state('');
 	let resolutionNote = $state('');
 	let saving = $state(false);
+	let reopening = $state(false);
 
 	// Transfer state
 	let showTransfer = $state(false);
@@ -95,9 +96,21 @@
 	{/snippet}
 	{#snippet actions()}
 		{#if data.ticket.status === 'resolved' && (data.permissions.isHandler || data.permissions.isRequester)}
-			<form method="POST" action="?/reopen" use:enhance>
+			<form
+				method="POST"
+				action="?/reopen"
+				use:enhance={() => {
+					reopening = true;
+					return async ({ update }) => {
+						await update({ reset: false });
+						reopening = false;
+					};
+				}}
+			>
 				<input type="hidden" name="expected_updated_at" value={data.ticket.updated_at} />
-				<Button type="submit" variant="secondary">Reopen ticket</Button>
+				<Button type="submit" variant="secondary" loading={reopening}>
+					{reopening ? 'Reopening…' : 'Reopen ticket'}
+				</Button>
 			</form>
 		{/if}
 	{/snippet}
@@ -221,7 +234,7 @@
 						use:enhance={() => {
 							posting = true;
 							return async ({ update, result }) => {
-								await update();
+								await update({ reset: false });
 								if (result.type === 'success') {
 									composerBody = '';
 								}
@@ -335,7 +348,7 @@
 					use:enhance={() => {
 						saving = true;
 						return async ({ update, result }) => {
-							await update();
+							await update({ reset: false });
 							if (result.type === 'success') {
 								replyForWaiting = '';
 								resolutionNote = '';
@@ -486,7 +499,7 @@
 						use:enhance={() => {
 							transferring = true;
 							return async ({ update, result }) => {
-								await update();
+								await update({ reset: false });
 								if (result.type === 'success') {
 									showTransfer = false;
 									transferDeptId = '';
