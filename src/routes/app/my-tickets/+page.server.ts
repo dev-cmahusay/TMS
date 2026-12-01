@@ -1,3 +1,4 @@
+import { logError } from '$lib/server/log';
 import { PAGE_SIZE, parseTicketFilters } from '$lib/tickets/filters';
 import { TICKET_STATUSES, type TicketPriority, type TicketStatus } from '$lib/ui/status';
 import type { PageServerLoad } from './$types';
@@ -26,7 +27,7 @@ export const load: PageServerLoad = async ({ locals, url, parent }) => {
 	let query = locals.supabase
 		.from('tickets')
 		.select(
-			'id, ref, subject, status, priority, created_at, updated_at, departments(name, code), categories(name), profiles!tickets_assignee_id_fkey(full_name)',
+			'id, ref, subject, status, priority, created_at, updated_at, departments!tickets_department_id_fkey(name, code), categories!tickets_category_id_fkey(name), profiles!tickets_assignee_id_fkey(full_name)',
 			{ count: 'exact' }
 		)
 		.eq('requester_id', profile.id)
@@ -52,7 +53,7 @@ export const load: PageServerLoad = async ({ locals, url, parent }) => {
 		countQuery = countQuery.eq('department_id', filters.department);
 	}
 
-	const [{ data: rows, count: totalFiltered }, { data: allStatuses }, { data: depts }] =
+	const [{ data: rows, count: totalFiltered, error: rowsErr }, { data: allStatuses }, { data: depts }] =
 		await Promise.all([
 			query,
 			countQuery,
@@ -63,6 +64,10 @@ export const load: PageServerLoad = async ({ locals, url, parent }) => {
 				.order('sort_order', { ascending: true })
 				.order('name', { ascending: true })
 		]);
+
+	if (rowsErr) {
+		logError('my-tickets.list', rowsErr);
+	}
 
 	const counts: Record<'open' | 'all' | TicketStatus, number> = {
 		open: 0,

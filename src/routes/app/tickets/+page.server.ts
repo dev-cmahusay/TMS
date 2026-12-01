@@ -1,5 +1,6 @@
 import { canAccessQueue, hasPermission } from '$lib/permissions';
 import { requireAnyPermission } from '$lib/server/auth';
+import { logError } from '$lib/server/log';
 import { PAGE_SIZE, parseTicketFilters } from '$lib/tickets/filters';
 import { TICKET_STATUSES, type TicketPriority, type TicketStatus } from '$lib/ui/status';
 import type { PageServerLoad } from './$types';
@@ -68,7 +69,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	let query = locals.supabase
 		.from('tickets')
 		.select(
-			'id, ref, subject, status, priority, created_at, departments(name, code), categories(name), requester:profiles!tickets_requester_id_fkey(full_name), assignee:profiles!tickets_assignee_id_fkey(full_name)',
+			'id, ref, subject, status, priority, created_at, departments!tickets_department_id_fkey(name, code), categories!tickets_category_id_fkey(name), requester:profiles!tickets_requester_id_fkey(full_name), assignee:profiles!tickets_assignee_id_fkey(full_name)',
 			{ count: 'exact' }
 		)
 		.order('created_at', { ascending: false })
@@ -102,7 +103,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 		countQuery = countQuery.eq('assignee_id', filters.assignee);
 	}
 
-	const [{ data: rows, count: totalFiltered }, { data: allStatuses }, assigneeRow] =
+	const [{ data: rows, count: totalFiltered, error: rowsErr }, { data: allStatuses }, assigneeRow] =
 		await Promise.all([
 			query,
 			countQuery,
@@ -110,6 +111,10 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 				? locals.supabase.from('profiles').select('full_name').eq('id', filters.assignee).single()
 				: Promise.resolve({ data: null })
 		]);
+
+	if (rowsErr) {
+		logError('tickets.list', rowsErr);
+	}
 
 	const assigneeFilterLabel =
 		filters.assignee === 'unassigned'

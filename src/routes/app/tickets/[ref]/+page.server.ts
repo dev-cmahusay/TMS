@@ -33,12 +33,15 @@ export const load: PageServerLoad = async ({ locals, params, parent }) => {
 	const { data: ticket, error: ticketErr } = await locals.supabase
 		.from('tickets')
 		.select(
-			'id, ref, requester_id, department_id, category_id, subject, description, status, priority, assignee_id, created_at, updated_at, resolved_at, departments(id, name, code), categories(name), requester:profiles!tickets_requester_id_fkey(id, full_name, external_id, contact_number), assignee:profiles!tickets_assignee_id_fkey(id, full_name, status)'
+			'id, ref, requester_id, department_id, category_id, subject, description, status, priority, assignee_id, created_at, updated_at, resolved_at, departments!tickets_department_id_fkey(id, name, code), categories!tickets_category_id_fkey(name), requester:profiles!tickets_requester_id_fkey(id, full_name, external_id, contact_number), assignee:profiles!tickets_assignee_id_fkey(id, full_name, status)'
 		)
 		.eq('ref', ref)
 		.single();
 
 	if (ticketErr || !ticket) {
+		if (ticketErr && ticketErr.code !== 'PGRST116') {
+			logError('ticket.detail', ticketErr, { ticketRef: ref });
+		}
 		error(404, 'Ticket not found.');
 	}
 

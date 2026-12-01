@@ -65,7 +65,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	let openQuery = locals.supabase
 		.from('tickets')
 		.select(
-			'id, ref, subject, department_id, status, priority, assignee_id, created_at, updated_at, departments(name), categories(name), requester:profiles!tickets_requester_id_fkey(full_name)'
+			'id, ref, subject, department_id, status, priority, assignee_id, created_at, updated_at, departments!tickets_department_id_fkey(name), categories!tickets_category_id_fkey(name), requester:profiles!tickets_requester_id_fkey(full_name)'
 		)
 		.neq('status', 'resolved')
 		.order('created_at', { ascending: true });
