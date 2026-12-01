@@ -130,7 +130,7 @@
 				</form>
 			</div>
 		</div>
-		<nav aria-label="Main navigation" class="flex gap-1 overflow-x-auto border-t border-border px-2">
+		<nav aria-label="Main navigation" class="subtle-scroll flex gap-1 overflow-x-auto border-t border-border px-2">
 			{#each [...departmentNav, ...personalNav, ...adminNav] as item}
 				<a
 					href={item.href}
@@ -152,7 +152,7 @@
 
 	<!-- Desktop left sidebar (>= lg) -->
 	<aside
-		class="hidden w-60 shrink-0 border-r border-border bg-surface lg:sticky lg:top-0 lg:flex lg:h-screen lg:self-start lg:flex-col lg:justify-between lg:overflow-y-auto lg:p-4"
+		class="subtle-scroll hidden w-60 shrink-0 border-r border-border bg-surface lg:sticky lg:top-0 lg:flex lg:h-screen lg:self-start lg:flex-col lg:justify-between lg:overflow-y-auto lg:p-4"
 	>
 		<div class="space-y-6">
 			<a
